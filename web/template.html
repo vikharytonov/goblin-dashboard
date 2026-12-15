@@ -150,7 +150,7 @@
               <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
             </button>
             <div class="flex items-baseline gap-3 min-w-0">
-              <h1 id="view-title" class="text-base font-semibold tracking-tight truncate">Overview</h1>
+              <h1 id="view-title" tabindex="-1" class="text-base font-semibold tracking-tight truncate focus:outline-none">Overview</h1>
               <p id="meta-line" class="hidden md:block text-xs text-muted-foreground truncate"></p>
             </div>
           </div>
@@ -172,11 +172,15 @@
 
         <!-- KPI Strip (Overview) -->
         <section id="kpi-grid" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Summary metrics"></section>
+        <div id="budget-note" class="hidden"></div>
 
         <!-- Workspace Panels -->
         <div class="space-y-6">
+          <!-- OVERVIEW BENTO COMMAND CENTER -->
+          <section id="overview-bento" data-section="overview" class="space-y-6" aria-label="Dashboard overview"></section>
+
           <!-- SHOPPING LIST -->
-          <section data-section="shopping" class="rounded-lg border bg-card text-card-foreground shadow-xs overflow-hidden">
+          <section data-section="shopping" class="hidden rounded-lg border bg-card text-card-foreground shadow-xs overflow-hidden">
             <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-6 py-4">
               <div class="space-y-0.5">
                 <h2 class="text-base font-semibold leading-none tracking-tight">Shopping List</h2>
@@ -216,7 +220,7 @@
           </section>
 
           <!-- CRAFT & SELL -->
-          <section data-section="crafting" class="rounded-lg border bg-card text-card-foreground shadow-xs overflow-hidden">
+          <section data-section="crafting" class="hidden rounded-lg border bg-card text-card-foreground shadow-xs overflow-hidden">
             <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between px-6 py-4">
               <div class="space-y-0.5">
                 <h2 class="text-base font-semibold leading-none tracking-tight">Craft &amp; Sell Plan</h2>
@@ -247,7 +251,7 @@
           </section>
 
           <!-- RAID CONSUMES -->
-          <section data-section="consumes" class="rounded-lg border bg-card text-card-foreground shadow-xs overflow-hidden">
+          <section data-section="consumes" class="hidden rounded-lg border bg-card text-card-foreground shadow-xs overflow-hidden">
             <div class="px-6 py-4 space-y-0.5">
               <h2 class="text-base font-semibold leading-none tracking-tight">Raid Consumes Watchlist</h2>
               <p class="text-xs text-muted-foreground">Live buy/wait signals comparing current min buyout against 14-day market value and trend.</p>
@@ -270,7 +274,7 @@
           </section>
 
           <!-- CHARACTER PROGRESS & UNLOCKS (2-column bento on xl) -->
-          <section data-section="characters" class="grid gap-6 xl:grid-cols-12">
+          <section data-section="characters" class="hidden grid gap-6 xl:grid-cols-12">
             <div class="xl:col-span-7 rounded-lg border bg-card text-card-foreground shadow-xs p-6 space-y-4">
               <div class="space-y-0.5">
                 <h2 class="text-base font-semibold leading-none tracking-tight">Characters &amp; Professions</h2>

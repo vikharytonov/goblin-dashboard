@@ -16,7 +16,7 @@ from ah_scanner.config import (
     validate_wow_dir,
 )
 from ah_scanner.lua_parser import attach_professions, extract_lua_block, parse_syndicator
-from ah_scanner.planner import AH_CUT, VENDOR_PRICES, build_milestones, build_plan, update_history
+from ah_scanner.planner import AH_CUT, VENDOR_PRICES, build_milestones, build_plan, load_history_series, update_history
 from ah_scanner.renderer import build_html, encode_report_json, refresh_html_template, render_report
 from ah_scanner.server import open_in_browser, run_cli_setup, run_scan, serve_report
 
@@ -44,6 +44,7 @@ __all__ = [
     "is_allowed_host",
     "is_same_origin_post",
     "load_config",
+    "load_history_series",
     "open_in_browser",
     "parse_syndicator",
     "refresh_html_template",

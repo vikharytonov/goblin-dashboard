@@ -25,7 +25,7 @@ from ah_scanner.config import (
     validate_wow_dir,
 )
 from ah_scanner.lua_parser import attach_professions, parse_syndicator
-from ah_scanner.planner import build_milestones, build_plan, update_history
+from ah_scanner.planner import build_milestones, build_plan, load_history_series, update_history
 from ah_scanner.renderer import refresh_html_template, render_report
 
 
@@ -41,8 +41,10 @@ def run_scan(cfg: dict, out_path: Path, needs_setup: bool = False) -> dict:
     history_path = BASE_DIR / "history.json"
     if needs_setup:
         gold_delta, char_deltas, history_count = None, {}, 0
+        history_series = []
     else:
         gold_delta, char_deltas, history_count = update_history(history_path, characters, liquid_gold)
+        history_series = load_history_series(history_path, limit=14)
 
     house_key = int(cfg.get("house_key", DEFAULT_CONFIG["house_key"]))
     print(f"Loaded {len(characters)} characters ({liquid_gold // 10000}g {(liquid_gold % 10000) // 100}s liquid). Scanning house {house_key}...", flush=True)
@@ -95,6 +97,7 @@ def run_scan(cfg: dict, out_path: Path, needs_setup: bool = False) -> dict:
             for ch in characters
         ],
         "milestones": milestones,
+        "history": history_series,
     }
 
     render_report(payload, out_path)

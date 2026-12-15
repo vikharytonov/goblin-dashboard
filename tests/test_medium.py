@@ -93,6 +93,135 @@ class TestTemplateMediumFixes(unittest.TestCase):
         self.assertIn('aria-live="polite"', html)
         self.assertNotIn(".row-done { opacity: 0.48;", html)
         self.assertNotIn("setInterval(async", html)
+        self.assertIn('id="budget-note"', html)
+        self.assertIn('id="overview-bento"', html)
+        self.assertIn("function renderOverview(", html)
+        self.assertIn("function viewFromHash(", html)
+        self.assertIn("hashchange", html)
+        self.assertIn('id="overview-shop-left"', html)
+        self.assertIn('id="overview-craft-left"', html)
+        self.assertIn("requestAnimationFrame", html)
+        self.assertIn("function getCraftAdjNet(", html)
+        self.assertIn("No history yet", html)
+
+    def test_load_history_series_handles_malformed_entries_and_nonpositive_limit(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hpath = Path(tmp) / "history.json"
+            hpath.write_text(json.dumps([
+                {"date": "2026-12-12", "liquid_gold": 400000},
+                {"date": "2026-12-13", "liquid_gold": "bad-num"},
+                {"date": "2026-12-14", "liquid_gold": None},
+                {"date": "2026-12-15", "liquid_gold": 600000},
+            ]), encoding="utf-8")
+            self.assertEqual(planner.load_history_series(hpath, limit=0), [])
+            self.assertEqual(planner.load_history_series(hpath, limit=-5), [])
+            series = planner.load_history_series(hpath, limit=14)
+            self.assertEqual([p["date"] for p in series], ["2026-12-12", "2026-12-14", "2026-12-15"])
+            self.assertEqual([p["liquid_gold"] for p in series], [400000, 0, 600000])
+
+    def test_planner_copy_avoids_zero_count_glitches_and_tracks_incomplete_pricing(self) -> None:
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Alchemy",
+                "recipe_name": "Broken",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 2000,
+                "item": {"item_id": 1},
+                "reagents": [{"name": "Missing", "quantity": 1, "unit_price": None}],
+            },
+        ]
+        _, crafts, totals = planner.build_plan([], recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        self.assertEqual(crafts, [])
+        self.assertEqual(totals["filter_stats"]["skipped_incomplete_pricing"], 1)
+        self.assertNotIn("All 0 qualifying", totals["spend_reason"])
+        self.assertNotIn("0 learned recipe", totals["spend_advice"])
+
+    def test_planner_budget_cap_and_max_crafts_branches(self) -> None:
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Alchemy",
+                "recipe_name": f"Potion {i}",
+                "sold_per_day": 1000,
+                "crafted_quantity": 1,
+                "unit_value": 5000,
+                "item": {"item_id": 100 + i},
+                "reagents": [{"name": f"Herb {i}", "quantity": 1, "unit_price": 2000}],
+            }
+            for i in range(4)
+        ]
+        # Capped by max_crafts=2 with huge budget
+        _, crafts_mc, totals_mc = planner.build_plan([], recipes, budget_cap=5_000_000, min_sold=100, max_crafts=2)
+        self.assertEqual(len(crafts_mc), 2)
+        self.assertTrue(totals_mc["filter_stats"]["capped_by_max_crafts"])
+        self.assertIn("2 more qualifying", totals_mc["spend_advice"])
+
+        # Capped by tight budget_cap
+        _, _, totals_bc = planner.build_plan([], recipes, budget_cap=100_000, min_sold=100, max_crafts=6)
+        self.assertTrue(totals_bc["filter_stats"]["hit_budget_cap"])
+        self.assertIn("Budget Cap", totals_bc["spend_advice"])
+
+    def test_update_history_returns_recent_series(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hpath = Path(tmp) / "history.json"
+            hpath.write_text(json.dumps([
+                {"date": "2026-12-13", "liquid_gold": 500000, "characters": {}},
+                {"date": "2026-12-14", "liquid_gold": 700000, "characters": {}},
+            ]), encoding="utf-8")
+            chars = [{"name": "Thrall", "level": 60, "money": 850000, "professions": []}]
+            series = planner.load_history_series(hpath, limit=14)
+            self.assertEqual(len(series), 2)
+            self.assertEqual(series[-1]["liquid_gold"], 700000)
+            planner.update_history(hpath, chars, 850000)
+            series_after = planner.load_history_series(hpath, limit=14)
+            self.assertEqual(len(series_after), 3)
+            self.assertEqual(series_after[-1]["liquid_gold"], 850000)
+
+    def test_planner_returns_filter_stats_and_unused_budget_advice(self) -> None:
+        recipes = [
+            # Qualifying recipe (small spend compared to 500k cap)
+            {
+                "complete": True,
+                "profession": "Alchemy",
+                "recipe_name": "Good Potion",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 2000,
+                "item": {"item_id": 10},
+                "reagents": [{"name": "Herb", "quantity": 1, "unit_price": 1000}],
+            },
+            # Skipped: low daily sales (< 100)
+            {
+                "complete": True,
+                "profession": "Alchemy",
+                "recipe_name": "Slow Potion",
+                "sold_per_day": 20,
+                "crafted_quantity": 1,
+                "unit_value": 2000,
+                "item": {"item_id": 11},
+                "reagents": [{"name": "Herb", "quantity": 1, "unit_price": 1000}],
+            },
+            # Skipped: low ROI (< 15%)
+            {
+                "complete": True,
+                "profession": "Alchemy",
+                "recipe_name": "Low Margin Potion",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 1050,
+                "item": {"item_id": 12},
+                "reagents": [{"name": "Herb", "quantity": 1, "unit_price": 1000}],
+            },
+        ]
+        _, crafts, totals = planner.build_plan([], recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        self.assertEqual(len(crafts), 1)
+        stats = totals["filter_stats"]
+        self.assertEqual(stats["skipped_low_sales"], 1)
+        self.assertEqual(stats["skipped_low_roi"], 1)
+        self.assertGreater(stats["unused_budget"], 0)
+        self.assertIn("Min Daily Sales", totals["spend_advice"])
 
 
 if __name__ == "__main__":

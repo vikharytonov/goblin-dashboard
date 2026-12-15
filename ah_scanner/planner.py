@@ -55,6 +55,10 @@ def build_plan(
 
     has_learned_data = bool(learned_owner)
     candidates = []
+    learned_total = 0
+    skipped_low_sales = 0
+    skipped_low_roi = 0
+    skipped_incomplete_pricing = 0
     for r in recipes:
         if not r.get("complete"):
             continue
@@ -65,9 +69,11 @@ def build_plan(
             continue
         if not has_learned_data:
             owner = prof
+        learned_total += 1
 
         sold = float(r.get("sold_per_day") or 0)
         if sold < min_sold:
+            skipped_low_sales += 1
             continue
 
         crafted_qty = max(1.0, float(r.get("crafted_quantity") or 1.0))
@@ -104,13 +110,16 @@ def build_plan(
                 true_cost += ah_price * qty
 
         if incomplete_pricing:
+            skipped_incomplete_pricing += 1
             continue
 
         profit = revenue_net - true_cost
         if profit <= 100 or true_cost <= 0:
+            skipped_low_roi += 1
             continue
         roi = profit / true_cost
         if roi < 0.15:
+            skipped_low_roi += 1
             continue
 
         raw_vol_units = int(sold * 0.04)
@@ -258,25 +267,64 @@ def build_plan(
         {k: v for k, v in item.items() if k not in ("reagents", "crafts_count", "profit_per_craft", "raw_name")}
         for item in selected
     ]
+    unused_budget = max(0, budget_cap - spent)
+    capped_by_max_crafts = not hit_budget_cap and len(selected) >= max_crafts and len(candidates) > max_crafts
     if hit_budget_cap:
         spend_reason = "Reached your daily budget cap — extra crafts were trimmed or skipped."
-    elif len(selected) >= max_crafts and len(candidates) > max_crafts:
+        spend_advice = "Raise Budget Cap (%) in Setup if you want to deploy more gold per day."
+    elif capped_by_max_crafts:
+        extra = len(candidates) - len(selected)
         spend_reason = (
             f"Stopped at Max Crafts ({max_crafts}) while capping each item at <=4% of daily sales "
-            f"(max 60 units). Increase Max Crafts in Setup to deploy more gold."
+            f"(max 60 units)."
         )
+        spend_advice = f"{extra} more qualifying recipe(s) are ready — raise Max Crafts in Setup to deploy more gold."
     else:
-        spend_reason = (
-            f"All {len(selected)} qualifying learned crafts (>=15% ROI, >={int(min_sold)}/d sales) are "
-            f"already at their safe daily cap (<=4% realm volume, max 60 units). "
-            f"Budget cap is a ceiling, not a spend target."
-        )
+        if len(selected) == 0:
+            spend_reason = (
+                f"No learned crafts currently meet your filters (>=15% ROI, >={int(min_sold)}/d sales) "
+                f"with complete AH reagent pricing."
+            )
+        else:
+            spend_reason = (
+                f"All {len(selected)} qualifying learned crafts (>=15% ROI, >={int(min_sold)}/d sales) are "
+                f"already at their safe daily cap (<=4% realm volume, max 60 units). "
+                f"Budget cap is a ceiling, not a spend target."
+            )
+        parts = []
+        if skipped_low_sales > 0:
+            parts.append(f"{skipped_low_sales} below {int(min_sold)}/d sales")
+        if skipped_low_roi > 0:
+            parts.append(f"{skipped_low_roi} below 15% ROI")
+        if skipped_incomplete_pricing > 0:
+            parts.append(f"{skipped_incomplete_pricing} missing AH reagent prices")
+        if parts:
+            action = (
+                "Lower Min Daily Sales in Setup or unlock higher-tier recipes to deploy more gold."
+                if skipped_low_sales > 0
+                else "Unlock higher-tier recipes or check back after the next AH snapshot to deploy more gold."
+            )
+            spend_advice = f"Skipped learned recipes: {', '.join(parts)}. {action}"
+        else:
+            spend_advice = "Unlock higher-tier recipes to deploy more gold."
     return shopping, crafts_out, {
         "total_spend": spent,
         "total_profit": total_profit,
         "vendor_savings": total_vendor_savings,
         "roi_pct": int(round((total_profit / spent * 100) if spent else 0)),
         "spend_reason": spend_reason,
+        "spend_advice": spend_advice,
+        "filter_stats": {
+            "learned_total": learned_total,
+            "skipped_low_sales": skipped_low_sales,
+            "skipped_low_roi": skipped_low_roi,
+            "skipped_incomplete_pricing": skipped_incomplete_pricing,
+            "qualifying_count": len(candidates),
+            "selected_count": len(selected),
+            "unused_budget": unused_budget,
+            "hit_budget_cap": hit_budget_cap,
+            "capped_by_max_crafts": capped_by_max_crafts,
+        },
     }
 
 
@@ -322,6 +370,28 @@ def build_milestones(characters: list[dict]) -> list[dict]:
                 "reward": "Unlocks high-volume ammo (Swiftfeather Arrow / Swiftstrike Shot) & Repair Bots.",
             })
     return milestones[:3]
+
+
+def load_history_series(history_path: Path, limit: int = 14) -> list[dict]:
+    if limit <= 0 or not history_path.exists():
+        return []
+    try:
+        loaded = json.loads(history_path.read_text(encoding="utf-8"))
+        if not isinstance(loaded, list):
+            return []
+    except Exception:
+        return []
+    points = []
+    for entry in loaded:
+        if not isinstance(entry, dict) or not entry.get("date"):
+            continue
+        raw_gold = entry.get("liquid_gold")
+        try:
+            gold_val = 0 if raw_gold is None else int(raw_gold)
+        except (TypeError, ValueError):
+            continue
+        points.append({"date": str(entry["date"]), "liquid_gold": gold_val})
+    return points[-limit:]
 
 
 def update_history(history_path: Path, characters: list[dict], liquid_gold: int) -> tuple[int | None, dict[str, int | None], int]:

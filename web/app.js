@@ -37,7 +37,9 @@ function toggleFarmed(name) {
   renderHeaderAndKpis();
   renderShopping();
   renderCrafting();
+  renderOverview();
   updateProgress();
+  updateNavCounts();
 }
 
 function formatRelative(isoStr) {
@@ -115,10 +117,24 @@ function itemLink(item) {
   return label;
 }
 
+let whRefreshQueued = false;
 function refreshWowheadLinks() {
-  if (window.$WowheadPower && typeof window.$WowheadPower.refreshLinks === 'function') {
-    window.$WowheadPower.refreshLinks();
+  if (whRefreshQueued) return;
+  whRefreshQueued = true;
+  requestAnimationFrame(() => {
+    whRefreshQueued = false;
+    if (window.$WowheadPower && typeof window.$WowheadPower.refreshLinks === 'function') {
+      window.$WowheadPower.refreshLinks();
+    }
+  });
+}
+
+function getCraftAdjNet(item) {
+  let farmedBoost = 0;
+  for (const rg of item.batch_reagents || []) {
+    if (farmed[rg.name]) farmedBoost += (Number(rg.qty) || 0) * (Number(rg.price) || 0);
   }
+  return (Number(item.net_profit) || 0) + farmedBoost;
 }
 
 function sourceBadge(src) {
@@ -190,6 +206,11 @@ function renderHeaderAndKpis() {
   const profitTip = 'Projected net profit after the 5% AH cut if all batches sell at listed sell price. ROI = Net Profit / Cash Spend. Toggling mats to Farmed updates both live.';
   const progressTip = 'Tracks checked-off shopping and crafting steps for this snapshot. Saved in your browser and resets automatically on a new scan.';
 
+  const unusedBudget = Math.max(0, s.budget_cap - adj.adjSpend);
+  const spendSubline = unusedBudget > 0 && !(s.filter_stats?.hit_budget_cap)
+    ? `Cap: ${s.budget_cap_pct}% (${fmtCoins(s.budget_cap)}) · ${fmtCoins(unusedBudget)} unused`
+    : `Cap: ${s.budget_cap_pct}% (${fmtCoins(s.budget_cap)})`;
+
   document.getElementById('kpi-grid').innerHTML = `
     <div class="rounded-lg border bg-card text-card-foreground shadow-sm p-5 space-y-1.5">
       <div class="flex items-center justify-between text-xs font-medium text-muted-foreground">
@@ -212,7 +233,7 @@ function renderHeaderAndKpis() {
         <span class="text-emerald-400 font-semibold">${adj.adjBudgetPct}% of gold</span>
       </div>
       <div class="text-2xl font-bold tabular-nums">${fmtCoins(adj.adjSpend)}</div>
-      <p class="text-xs text-muted-foreground">Cap: ${s.budget_cap_pct}% (${fmtCoins(s.budget_cap)})</p>
+      <p class="text-xs text-muted-foreground">${spendSubline}</p>
     </div>
 
     <div class="rounded-lg border bg-card text-card-foreground shadow-sm p-5 space-y-1.5">
@@ -250,6 +271,44 @@ function renderHeaderAndKpis() {
     tip.classList.add('hidden');
     tip.innerHTML = '';
   }
+
+  const budgetNote = document.getElementById('budget-note');
+  if (budgetNote) {
+    const showUnusedNote = s.budget_cap > 0 && adj.adjSpend < s.budget_cap * 0.85;
+    const hitCap = !!s.filter_stats?.hit_budget_cap;
+    if (showUnusedNote || hitCap) {
+      const headline = hitCap
+        ? `Budget cap reached (${fmtCoins(adj.adjSpend)} of ${fmtCoins(s.budget_cap)})`
+        : `Why ${fmtCoins(adj.adjSpend)} of your ${fmtCoins(s.budget_cap)} cap (${fmtCoins(unusedBudget)} unused)`;
+      const adviceText = s.spend_advice || 'Lower Min Daily Sales or raise Max Crafts in Setup, or unlock higher-tier recipes to deploy more gold.';
+      const setupAction = window.location.protocol !== 'file:'
+        ? `<button id="budget-adjust-btn" type="button" class="shrink-0 rounded-md border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-accent transition-colors">Adjust Rules</button>`
+        : '';
+      budgetNote.dataset.hasNote = '1';
+      const isOverview = !document.getElementById('kpi-grid')?.classList.contains('hidden');
+      budgetNote.classList.toggle('hidden', !isOverview);
+      budgetNote.innerHTML = `
+        <div class="rounded-lg border bg-card/70 px-4 py-3 text-xs text-muted-foreground flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+          <div class="flex items-start gap-2.5 min-w-0">
+            <svg class="h-4 w-4 shrink-0 mt-0.5 text-foreground/70" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+            <div class="space-y-0.5">
+              <p class="text-foreground font-medium">${headline}</p>
+              <p>${escHtml(spendTip)} <span class="text-foreground/80">${escHtml(adviceText)}</span></p>
+            </div>
+          </div>
+          ${setupAction}
+        </div>
+      `;
+      const adjustBtn = document.getElementById('budget-adjust-btn');
+      if (adjustBtn) {
+        adjustBtn.addEventListener('click', () => openSetupModal(3));
+      }
+    } else {
+      budgetNote.dataset.hasNote = '';
+      budgetNote.classList.add('hidden');
+      budgetNote.innerHTML = '';
+    }
+  }
 }
 
 function updateProgress() {
@@ -276,11 +335,17 @@ function toggleCheck(id, checkboxEl = null) {
   checked[id] = !checked[id];
   localStorage.setItem(STORAGE_KEY, JSON.stringify(checked));
   if (checkboxEl) {
-    const row = checkboxEl.closest('tr');
-    if (row) row.classList.toggle('row-done', !!checked[id]);
+    document.querySelectorAll('.row-check-input').forEach((el) => {
+      if (el.dataset.checkId === id) {
+        el.checked = !!checked[id];
+        const row = el.closest('tr, li');
+        if (row) row.classList.toggle('row-done', !!checked[id]);
+      }
+    });
   } else {
     renderShopping();
     renderCrafting();
+    renderOverview();
   }
   updateProgress();
   updateNavCounts();
@@ -328,11 +393,7 @@ function renderShopping() {
 function renderCrafting() {
   document.getElementById('crafting-tbody').innerHTML = DATA.crafts.map((item) => {
     const isDone = !!checked[item.id];
-    let farmedBoost = 0;
-    for (const rg of item.batch_reagents || []) {
-      if (farmed[rg.name]) farmedBoost += rg.qty * rg.price;
-    }
-    const adjNet = item.net_profit + farmedBoost;
+    const adjNet = getCraftAdjNet(item);
     return `
       <tr class="hover:bg-muted/40 transition-colors ${isDone ? 'row-done' : ''}">
         <td class="px-4 py-3"><input type="checkbox" class="shadcn-checkbox row-check-input" data-check-id="${escAttr(item.id)}" ${isDone ? 'checked' : ''} aria-label="Mark ${escAttr(item.name)} crafted" /></td>
@@ -403,11 +464,13 @@ function renderCharacters() {
   }).join('');
 
   document.getElementById('milestones-grid').innerHTML = DATA.milestones.map((m) => {
-    const pct = Math.min(100, Math.round((m.current / m.target) * 100));
-    const done = m.current >= m.target;
+    const cur = Number(m.current) || 0;
+    const tgt = Number(m.target) || 0;
+    const pct = tgt > 0 ? Math.min(100, Math.round((cur / tgt) * 100)) : 0;
+    const done = tgt > 0 && cur >= tgt;
     const mTip = done
       ? `Milestone reached! You can now train and craft these high-margin recipes.`
-      : `${m.target - m.current} remaining to unlock: ${m.reward}`;
+      : `${Math.max(0, tgt - cur)} remaining to unlock: ${m.reward}`;
     return `
       <div class="rounded-lg border bg-background p-4 space-y-2">
         <div class="flex items-center justify-between">
@@ -458,17 +521,307 @@ window.addEventListener('resize', () => {
 });
 if (window.innerWidth < 1024) sidebarEl.inert = true;
 sidebarOpenBtn.addEventListener('click', () => setSidebarOpen(true));
-sidebarCloseBtn.addEventListener('click', () => setSidebarOpen(false));
-sidebarBackdrop.addEventListener('click', () => setSidebarOpen(false));
+sidebarCloseBtn.addEventListener('click', () => {
+  setSidebarOpen(false);
+  sidebarOpenBtn.focus();
+});
+sidebarBackdrop.addEventListener('click', () => {
+  setSidebarOpen(false);
+  sidebarOpenBtn.focus();
+});
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape' && !sidebarBackdrop.classList.contains('hidden')) setSidebarOpen(false);
+  if (e.key === 'Escape' && !sidebarBackdrop.classList.contains('hidden')) {
+    setSidebarOpen(false);
+    sidebarOpenBtn.focus();
+  }
 });
 
-function setActiveView(target) {
+function renderGoldSparkline(historyPoints, fallbackGold) {
+  const hasHistory = Array.isArray(historyPoints) && historyPoints.length > 0;
+  if (!hasHistory) {
+    return {
+      subtitle: 'No history yet',
+      latestHtml: fmtCoins(fallbackGold),
+      bodyHtml: `<div class="h-24 flex flex-col items-center justify-center rounded-md border border-dashed text-center px-4 space-y-1">
+        <div class="text-sm font-mono font-semibold tabular-nums">${fmtCoins(fallbackGold)}</div>
+        <p class="text-[11px] text-muted-foreground">No history yet — run daily scans to build your gold curve.</p>
+      </div>`,
+      footerHtml: '<span>Daily history</span>',
+    };
+  }
+  const vals = historyPoints.map((p) => Number(p.liquid_gold) || 0);
+  const minV = Math.min(...vals);
+  const maxV = Math.max(...vals);
+  const span = maxV - minV || 1;
+  const W = 320;
+  const H = 88;
+  const padX = 8;
+  const padY = 10;
+  const pts = historyPoints.map((p, idx) => {
+    const val = Number(p.liquid_gold) || 0;
+    const x = historyPoints.length === 1
+      ? W / 2
+      : padX + (idx / (historyPoints.length - 1)) * (W - padX * 2);
+    const y = historyPoints.length === 1 || maxV === minV
+      ? H / 2
+      : H - padY - ((val - minV) / span) * (H - padY * 2);
+    return { x: Number(x.toFixed(1)), y: Number(y.toFixed(1)), date: p.date, val };
+  });
+  const linePath = pts.map((p, i) => `${i === 0 ? 'M' : 'L'}${p.x},${p.y}`).join(' ');
+  const areaPath = pts.length > 1
+    ? `${linePath} L${pts[pts.length - 1].x},${H} L${pts[0].x},${H} Z`
+    : '';
+  const bodyHtml = pts.length > 1
+    ? `<svg viewBox="0 0 ${W} ${H}" class="w-full h-24 overflow-visible" role="img" aria-label="Liquid gold history trend">
+         <defs>
+           <linearGradient id="gold-trend-fill" x1="0" y1="0" x2="0" y2="1">
+             <stop offset="0%" stop-color="#10b981" stop-opacity="0.28"/>
+             <stop offset="100%" stop-color="#10b981" stop-opacity="0"/>
+           </linearGradient>
+         </defs>
+         <path d="${areaPath}" fill="url(#gold-trend-fill)"/>
+         <path d="${linePath}" fill="none" stroke="#10b981" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+         <circle cx="${pts[pts.length - 1].x}" cy="${pts[pts.length - 1].y}" r="3.5" fill="#10b981"/>
+       </svg>`
+    : `<div class="h-24 flex flex-col items-center justify-center rounded-md border border-dashed text-center px-4 space-y-1">
+         <div class="text-sm font-mono font-semibold tabular-nums">${fmtCoins(vals[0] || 0)}</div>
+         <p class="text-[11px] text-muted-foreground">Day 1 tracked — run daily scans to build your gold curve.</p>
+       </div>`;
+  const footerHtml = historyPoints.length > 1
+    ? `<span>${escHtml(historyPoints[0]?.date || '')}</span><span>Range: ${fmtCoins(minV)} – ${fmtCoins(maxV)}</span><span>${escHtml(historyPoints[historyPoints.length - 1]?.date || '')}</span>`
+    : `<span>${escHtml(historyPoints[0]?.date || '')}</span><span>Daily history</span>`;
+  return {
+    subtitle: `${historyPoints.length} snapshot${historyPoints.length === 1 ? '' : 's'} tracked`,
+    latestHtml: fmtCoins(vals[vals.length - 1] || 0),
+    bodyHtml,
+    footerHtml,
+  };
+}
+
+function renderOverview() {
+  const root = document.getElementById('overview-bento');
+  if (!root) return;
+
+  const adj = getAdjustedTotals();
+  const craftItems = (DATA.crafts || []).map((item) => ({ ...item, adjNet: getCraftAdjNet(item) }));
+  const totalCraftProfit = craftItems.reduce((sum, c) => sum + Math.max(0, c.adjNet), 0);
+  const topDrivers = [...craftItems].sort((a, b) => b.adjNet - a.adjNet).slice(0, 5);
+
+  const profitBarsHtml = topDrivers.length
+    ? topDrivers.map((c) => {
+        const share = totalCraftProfit > 0 ? Math.round((Math.max(0, c.adjNet) / totalCraftProfit) * 100) : 0;
+        return `
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <span class="truncate font-medium">${itemLink(c)}</span>
+              <span class="shrink-0 font-mono tabular-nums text-emerald-400">${fmtCoins(c.adjNet, true)} <span class="text-muted-foreground">(${share}%)</span></span>
+            </div>
+            <div class="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+              <div class="h-full rounded-full bg-emerald-500/85 transition-all duration-300" style="width:${Math.max(4, share)}%"></div>
+            </div>
+          </div>
+        `;
+      }).join('')
+    : '<p class="text-xs text-muted-foreground">No qualifying crafts in this snapshot.</p>';
+
+  const spark = renderGoldSparkline(DATA.history, Number(DATA.summary?.liquid_gold) || 0);
+
+  const shopSorted = [...(DATA.shopping || [])].sort((a, b) => Number(!!checked[a.id]) - Number(!!checked[b.id]) || b.spend - a.spend);
+  const shopLeft = (DATA.shopping || []).filter((i) => !checked[i.id]).length;
+  const shopPreviewHtml = shopSorted.slice(0, 5).map((item) => {
+    const isDone = !!checked[item.id];
+    const isFarmed = item.source !== 'Vendor' && !!farmed[item.name];
+    return `
+      <li class="flex items-center justify-between gap-3 py-2.5 ${isDone ? 'row-done' : ''}">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <input type="checkbox" class="shadcn-checkbox row-check-input shrink-0" data-check-id="${escAttr(item.id)}" ${isDone ? 'checked' : ''} aria-label="Mark ${escAttr(item.name)} bought" />
+          <div class="min-w-0">
+            <div class="text-sm font-medium truncate">${itemLink(item)}</div>
+            <div class="text-[11px] text-muted-foreground font-mono">×${Number(item.qty) || 0} · ${isFarmed ? 'Farmed' : escHtml(item.source)}</div>
+          </div>
+        </div>
+        <div class="text-right shrink-0 font-mono text-xs tabular-nums">
+          ${isFarmed ? '<span class="text-emerald-400">0c</span>' : fmtCoins(item.spend)}
+        </div>
+      </li>
+    `;
+  }).join('') || '<li class="py-4 text-xs text-muted-foreground">No shopping items needed.</li>';
+
+  const craftSorted = [...craftItems].sort((a, b) => Number(!!checked[a.id]) - Number(!!checked[b.id]) || b.adjNet - a.adjNet);
+  const craftLeft = (DATA.crafts || []).filter((i) => !checked[i.id]).length;
+  const craftPreviewHtml = craftSorted.slice(0, 5).map((item) => {
+    const isDone = !!checked[item.id];
+    return `
+      <li class="flex items-center justify-between gap-3 py-2.5 ${isDone ? 'row-done' : ''}">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <input type="checkbox" class="shadcn-checkbox row-check-input shrink-0" data-check-id="${escAttr(item.id)}" ${isDone ? 'checked' : ''} aria-label="Mark ${escAttr(item.name)} crafted" />
+          <div class="min-w-0">
+            <div class="text-sm font-medium truncate">${itemLink(item)}</div>
+            <div class="text-[11px] text-muted-foreground font-mono">${Number(item.make_units) || 0} units · ${escHtml(item.stacks)}</div>
+          </div>
+        </div>
+        <div class="text-right shrink-0 font-mono text-xs tabular-nums text-emerald-400 font-semibold">${fmtCoins(item.adjNet, true)}</div>
+      </li>
+    `;
+  }).join('') || '<li class="py-4 text-xs text-muted-foreground">No crafts scheduled.</li>';
+
+  const signalRank = { 'BUY NOW': 0, 'BUY DIP': 1, 'FAIR': 2, 'WAIT': 3, 'NO SUPPLY': 4 };
+  const consumesSorted = [...(DATA.consumes || [])].sort((a, b) => (signalRank[a.signal] ?? 9) - (signalRank[b.signal] ?? 9));
+  const urgentCount = consumesSorted.filter((c) => c.signal === 'BUY NOW' || c.signal === 'BUY DIP').length;
+  const consumesPreviewHtml = consumesSorted.slice(0, 5).map((item) => {
+    const trendVal = Number(item.trend) || 0;
+    const trendCls = trendVal < 0 ? 'text-emerald-400' : 'text-red-400';
+    const trendStr = `${trendVal > 0 ? '+' : ''}${trendVal.toFixed(1)}%`;
+    const badgeStyles = {
+      emerald: 'border-emerald-500/30 bg-emerald-500/15 text-emerald-400',
+      amber: 'border-amber-500/30 bg-amber-500/15 text-amber-400',
+      zinc: 'border bg-secondary text-secondary-foreground',
+    };
+    return `
+      <li class="flex items-center justify-between gap-3 py-2.5">
+        <div class="min-w-0">
+          <div class="text-sm font-medium truncate">${itemLink(item)}</div>
+          <div class="text-[11px] text-muted-foreground font-mono">${fmtCoins(item.min)} <span class="${trendCls}">(${trendStr})</span></div>
+        </div>
+        <span class="shrink-0 inline-flex items-center rounded-full border px-2 py-0.5 text-[11px] font-semibold ${badgeStyles[item.tone] || badgeStyles.zinc}">${escHtml(item.signal)}</span>
+      </li>
+    `;
+  }).join('') || '<li class="py-4 text-xs text-muted-foreground">No consumables tracked.</li>';
+
+  const nextMilestone = (DATA.milestones || []).find((m) => (Number(m.current) || 0) < (Number(m.target) || 0)) || (DATA.milestones || [])[0];
+  const milestoneHtml = nextMilestone
+    ? (() => {
+        const cur = Number(nextMilestone.current) || 0;
+        const tgt = Number(nextMilestone.target) || 0;
+        const pct = tgt > 0 ? Math.min(100, Math.round((cur / tgt) * 100)) : 0;
+        return `
+          <div class="rounded-md border bg-background/70 p-3.5 space-y-2">
+            <div class="flex items-center justify-between gap-2 text-xs">
+              <span class="inline-flex items-center rounded-full border border-amber-500/30 bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold text-amber-400">${escHtml(nextMilestone.priority)}</span>
+              <span class="font-mono text-muted-foreground">${cur}/${tgt} (${pct}%)</span>
+            </div>
+            <div class="text-sm font-semibold">${escHtml(nextMilestone.title)}</div>
+            <div class="h-1.5 w-full overflow-hidden rounded-full bg-secondary">
+              <div class="h-full bg-amber-500" style="width:${pct}%"></div>
+            </div>
+            <p class="text-[11px] text-muted-foreground">${escHtml(nextMilestone.reward)}</p>
+          </div>
+        `;
+      })()
+    : '';
+  const rosterHtml = (DATA.characters || []).slice(0, 4).map((ch) => `
+    <li class="flex items-center justify-between gap-2 py-2 text-xs">
+      <div class="min-w-0">
+        <span class="font-medium text-foreground">${escHtml(ch.name)}</span>
+        <span class="text-muted-foreground ml-1.5">Lv ${Number(ch.level) || 1} ${escHtml(ch.class_name)}</span>
+      </div>
+      <span class="font-mono tabular-nums shrink-0">${fmtCoins(ch.money)}</span>
+    </li>
+  `).join('') || '<li class="py-2 text-xs text-muted-foreground">No local SavedVariables characters synced.</li>';
+
+  const viewAllBtn = (tab, count) => `
+    <button type="button" data-goto-tab="${tab}" class="inline-flex items-center gap-1 rounded-sm text-xs font-medium text-muted-foreground hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors">
+      <span>View all${count !== undefined ? ` (${count})` : ''}</span>
+      <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>
+    </button>
+  `;
+
+  root.innerHTML = `
+    <!-- Row 1: Executive Insights -->
+    <div class="grid gap-6 xl:grid-cols-12">
+      <div class="xl:col-span-7 rounded-lg border bg-card text-card-foreground shadow-xs p-5 space-y-4">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold tracking-tight">Profit Drivers by Craft</h2>
+            <p class="text-xs text-muted-foreground">Share of your ${fmtCoins(adj.adjProfit, true)} projected daily net profit</p>
+          </div>
+          ${viewAllBtn('crafting', craftItems.length)}
+        </div>
+        <div class="space-y-3">${profitBarsHtml}</div>
+      </div>
+
+      <div class="xl:col-span-5 rounded-lg border bg-card text-card-foreground shadow-xs p-5 flex flex-col justify-between gap-4">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-sm font-semibold tracking-tight">Liquid Gold Trend</h2>
+            <p class="text-xs text-muted-foreground">${spark.subtitle}</p>
+          </div>
+          <span class="font-mono text-xs tabular-nums text-foreground">${spark.latestHtml}</span>
+        </div>
+        <div>${spark.bodyHtml}</div>
+        <div class="flex items-center justify-between text-[11px] font-mono text-muted-foreground">${spark.footerHtml}</div>
+      </div>
+    </div>
+
+    <!-- Row 2: 2x2 Bento Route Previews -->
+    <div class="grid gap-6 xl:grid-cols-2">
+      <div class="rounded-lg border bg-card text-card-foreground shadow-xs p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-sm font-semibold tracking-tight">Shopping List</h2>
+            <span id="overview-shop-left" class="rounded-full bg-muted px-2 py-0.5 text-[11px] font-mono text-muted-foreground">${shopLeft} left</span>
+          </div>
+          ${viewAllBtn('shopping', (DATA.shopping || []).length)}
+        </div>
+        <ul class="divide-y">${shopPreviewHtml}</ul>
+      </div>
+
+      <div class="rounded-lg border bg-card text-card-foreground shadow-xs p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-sm font-semibold tracking-tight">Craft &amp; Sell</h2>
+            <span id="overview-craft-left" class="rounded-full bg-muted px-2 py-0.5 text-[11px] font-mono text-muted-foreground">${craftLeft} left</span>
+          </div>
+          ${viewAllBtn('crafting', (DATA.crafts || []).length)}
+        </div>
+        <ul class="divide-y">${craftPreviewHtml}</ul>
+      </div>
+
+      <div class="rounded-lg border bg-card text-card-foreground shadow-xs p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-sm font-semibold tracking-tight">Raid Buy Signals</h2>
+            ${urgentCount > 0 ? `<span class="rounded-full border border-emerald-500/30 bg-emerald-500/15 px-2 py-0.5 text-[11px] font-mono text-emerald-400">${urgentCount} buy</span>` : ''}
+          </div>
+          ${viewAllBtn('consumes', (DATA.consumes || []).length)}
+        </div>
+        <ul class="divide-y">${consumesPreviewHtml}</ul>
+      </div>
+
+      <div class="rounded-lg border bg-card text-card-foreground shadow-xs p-5 space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="flex items-center gap-2">
+            <h2 class="text-sm font-semibold tracking-tight">Roster &amp; Next Unlock</h2>
+            <span class="rounded-full bg-muted px-2 py-0.5 text-[11px] font-mono text-muted-foreground">${(DATA.characters || []).length} chars</span>
+          </div>
+          ${viewAllBtn('characters')}
+        </div>
+        ${milestoneHtml}
+        <ul class="divide-y">${rosterHtml}</ul>
+      </div>
+    </div>
+  `;
+  refreshWowheadLinks();
+}
+
+const VALID_VIEWS = new Set(['all', 'shopping', 'crafting', 'consumes', 'characters']);
+
+function viewFromHash() {
+  const raw = window.location.hash.replace(/^#\/?/, '').trim().toLowerCase();
+  if (!raw || raw === 'overview') return 'all';
+  return VALID_VIEWS.has(raw) ? raw : 'all';
+}
+
+function hashForView(target) {
+  return target === 'all' ? '#/' : `#/${target}`;
+}
+
+function applyView(target) {
+  const view = VALID_VIEWS.has(target) ? target : 'all';
   const titleEl = document.getElementById('view-title');
-  if (titleEl) titleEl.textContent = VIEW_TITLES[target] || 'Overview';
+  if (titleEl) titleEl.textContent = VIEW_TITLES[view] || 'Overview';
   document.querySelectorAll('.nav-btn').forEach((b) => {
-    const active = b.dataset.tab === target;
+    const active = b.dataset.tab === view;
     if (active) {
       b.setAttribute('aria-current', 'page');
     } else {
@@ -479,15 +832,42 @@ function setActiveView(target) {
     b.classList.toggle('text-muted-foreground', !active);
   });
   const kpiGrid = document.getElementById('kpi-grid');
-  if (kpiGrid) kpiGrid.classList.toggle('hidden', target !== 'all');
+  if (kpiGrid) kpiGrid.classList.toggle('hidden', view !== 'all');
+  const budgetNote = document.getElementById('budget-note');
+  if (budgetNote) budgetNote.classList.toggle('hidden', view !== 'all' || budgetNote.dataset.hasNote !== '1');
+  if (view === 'all') {
+    renderOverview();
+  }
   document.querySelectorAll('[data-section]').forEach((sec) => {
-    sec.classList.toggle('hidden', target !== 'all' && sec.dataset.section !== target);
+    const show = view === 'all' ? sec.dataset.section === 'overview' : sec.dataset.section === view;
+    sec.classList.toggle('hidden', !show);
   });
   setSidebarOpen(false);
 }
 
+function navigateToView(target) {
+  const view = VALID_VIEWS.has(target) ? target : 'all';
+  const nextHash = hashForView(view);
+  if (window.location.hash !== nextHash) {
+    window.location.hash = nextHash;
+  }
+  applyView(view);
+  document.getElementById('view-title')?.focus();
+}
+
+window.addEventListener('hashchange', () => {
+  applyView(viewFromHash());
+});
+
 document.querySelectorAll('.nav-btn').forEach((btn) => {
-  btn.addEventListener('click', () => setActiveView(btn.dataset.tab));
+  btn.addEventListener('click', () => navigateToView(btn.dataset.tab));
+});
+document.addEventListener('click', (e) => {
+  const gotoBtn = e.target.closest('[data-goto-tab]');
+  if (gotoBtn) {
+    navigateToView(gotoBtn.dataset.gotoTab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  }
 });
 
 function updateNavCounts() {
@@ -506,6 +886,10 @@ function updateNavCounts() {
   setBadge('nav-count-crafting', craftLeft);
   setBadge('nav-count-consumes', buySignals > 0 ? `${buySignals} buy` : DATA.consumes.length, buySignals > 0);
   setBadge('nav-count-characters', DATA.characters.length);
+  const ovShop = document.getElementById('overview-shop-left');
+  if (ovShop) ovShop.textContent = `${shopLeft} left`;
+  const ovCraft = document.getElementById('overview-craft-left');
+  if (ovCraft) ovCraft.textContent = `${craftLeft} left`;
 }
 
 document.addEventListener('change', (e) => {
@@ -534,6 +918,7 @@ document.getElementById('reset-checks-btn').addEventListener('click', () => {
   localStorage.removeItem(STORAGE_KEY);
   renderShopping();
   renderCrafting();
+  renderOverview();
   updateProgress();
   updateNavCounts();
 });
@@ -551,6 +936,7 @@ function renderAll() {
   renderCrafting();
   renderConsumes();
   renderCharacters();
+  renderOverview();
   updateProgress();
   updateNavCounts();
 }
@@ -678,6 +1064,11 @@ function setSetupStep(step) {
   });
   document.querySelectorAll('.step-pill').forEach((pill) => {
     const active = Number(pill.dataset.gotoStep) === currentStep;
+    if (active) {
+      pill.setAttribute('aria-current', 'step');
+    } else {
+      pill.removeAttribute('aria-current');
+    }
     pill.classList.toggle('border-primary', active);
     pill.classList.toggle('text-foreground', active);
     pill.classList.toggle('border-transparent', !active);
@@ -737,13 +1128,14 @@ function renderRolePills(activeRole) {
   });
 }
 
-async function openSetupModal() {
+async function openSetupModal(initialStep = 1) {
   lastFocusedBeforeModal = document.activeElement;
   setupError.classList.add('hidden');
   document.getElementById('folder-status').textContent = '';
-  setSetupStep(1);
+  setSetupStep(typeof initialStep === 'number' ? initialStep : 1);
   setupModal.classList.remove('hidden');
-  document.getElementById('cfg-wow-dir')?.focus();
+  const focusMap = { 1: 'cfg-wow-dir', 2: 'cfg-house', 3: 'cfg-budget', 4: 'cfg-consumes' };
+  document.getElementById(focusMap[currentStep] || 'cfg-wow-dir')?.focus();
   try {
     const [cfgRes, houseRes] = await Promise.all([fetch('/api/config'), fetch('/api/houses')]);
     if (!cfgRes.ok) throw new Error(`Config load failed (HTTP ${cfgRes.status})`);
@@ -933,4 +1325,5 @@ document.addEventListener('focusout', (e) => {
 window.addEventListener('scroll', hideTooltip, true);
 
 renderAll();
+applyView(viewFromHash());
 setInterval(updateLastScanLine, 30000);
