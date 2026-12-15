@@ -1,5 +1,6 @@
 """Client for forever-ah.com market and crafting endpoints."""
 
+import gzip
 import json
 import time
 import urllib.parse
@@ -9,16 +10,23 @@ from concurrent.futures import ThreadPoolExecutor
 API_BASE = "https://forever-ah.com/v1"
 
 
-def fetch_json(url: str, retries: int = 3):
+def fetch_json(url: str, retries: int = 3, timeout: float = 45.0):
     for attempt in range(retries):
         try:
-            req = urllib.request.Request(url, headers={"User-Agent": "goblin-dashboard/1.1"})
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception:
+            req = urllib.request.Request(
+                url,
+                headers={"User-Agent": "goblin-dashboard/1.1", "Accept-Encoding": "gzip"},
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                raw = resp.read()
+                if str(resp.headers.get("Content-Encoding", "")).lower() == "gzip":
+                    raw = gzip.decompress(raw)
+                return json.loads(raw.decode("utf-8"))
+        except Exception as exc:
             if attempt == retries - 1:
+                print(f"[warn] API request failed: {url} ({exc})", flush=True)
                 raise
-            time.sleep(1.5 * (attempt + 1))
+            time.sleep(2.0 * (attempt + 1))
     return {}
 
 
@@ -31,6 +39,7 @@ def fetch_houses() -> list[dict]:
             "region": h["region"],
             "name": h["name"],
             "house_type": h["house_type"],
+            "last_snapshot": h.get("last_snapshot"),
             "label": f"{h['region'].upper()} — {h['name']} (id:{h['house_id']}, key:{h['house_key']})",
         }
         for h in houses
@@ -55,7 +64,11 @@ def fetch_all_crafting(house_key: int) -> tuple[list[dict], dict]:
 
 def fetch_raid_consumes(house_key: int, consume_names: list[str]) -> list[dict]:
     def query_one(name: str):
-        d = fetch_json(f"{API_BASE}/houses/{house_key}/market?q={urllib.parse.quote(name)}&limit=25")
+        try:
+            d = fetch_json(f"{API_BASE}/houses/{house_key}/market?q={urllib.parse.quote(name)}&limit=25")
+        except Exception as exc:
+            print(f"[warn] Skipping raid consume '{name}' after API error: {exc}", flush=True)
+            return None
         for row in d.get("rows", []):
             if row["item"]["name"].lower() == name.lower():
                 cur = row.get("current") or {}

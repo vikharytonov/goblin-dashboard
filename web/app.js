@@ -371,10 +371,24 @@ function renderShopping() {
     const spendHtml = isFarmed
       ? `<span tabindex="0" data-tooltip="Farmed — saves ${(item.spend / 10000).toFixed(2)}g AH cost" class="text-emerald-400 font-medium">0<span class="coin-c">c</span></span>`
       : fmtCoins(item.spend);
+    let cmpHtml = '';
+    const cmp = item.buy_vs_craft;
+    if (cmp && cmp.alt_unit_cost > 0) {
+      const verb = cmp.is_smelt ? 'smelting' : 'crafting';
+      const actionVerb = cmp.is_smelt ? 'Smelt' : 'Craft';
+      if (cmp.action === 'craft' && cmp.diff_per_unit > 0) {
+        cmpHtml = `<div class="mt-0.5 text-[11px] text-emerald-400/90">${actionVerb} → ${escHtml(cmp.target_name)} · saves ${fmtCoins(cmp.diff_per_unit)}/ea vs AH (${fmtCoins(cmp.alt_unit_cost)})</div>`;
+      } else if (cmp.action === 'buy') {
+        const note = cmp.diff_per_unit > 0
+          ? `Buy AH · ${fmtCoins(cmp.diff_per_unit)}/ea cheaper than ${verb} (${fmtCoins(cmp.alt_unit_cost)})`
+          : `Buy AH · same cost as ${verb} (${fmtCoins(cmp.alt_unit_cost)})`;
+        cmpHtml = `<div class="mt-0.5 text-[11px] text-muted-foreground">${note}</div>`;
+      }
+    }
     return `
       <tr class="hover:bg-muted/40 transition-colors ${isDone ? 'row-done' : ''}">
         <td class="px-4 py-3"><input type="checkbox" class="shadcn-checkbox row-check-input" data-check-id="${escAttr(item.id)}" ${isDone ? 'checked' : ''} aria-label="Mark ${escAttr(item.name)} bought" /></td>
-        <td class="px-4 py-3 font-medium">${itemLink(item)}</td>
+        <td class="px-4 py-3 font-medium">${itemLink(item)}${cmpHtml}</td>
         <td class="px-4 py-3 text-right font-mono tabular-nums">${item.qty}</td>
         <td class="px-4 py-3">${sourceCell}</td>
         <td class="px-4 py-3 text-right font-mono tabular-nums">${fmtCoins(item.current)}</td>
@@ -394,11 +408,16 @@ function renderCrafting() {
   document.getElementById('crafting-tbody').innerHTML = DATA.crafts.map((item) => {
     const isDone = !!checked[item.id];
     const adjNet = getCraftAdjNet(item);
+    const subHtml = (item.subcrafts || []).length
+      ? `<div class="mt-1 space-y-0.5">${item.subcrafts.map((sc) =>
+          `<div class="text-[11px] text-emerald-400/90">↳ Craft ${Number(sc.qty) || 0}× ${escHtml(sc.name)} (${escHtml(sc.char)})${sc.savings > 0 ? ` · saves ${fmtCoins(sc.savings)}` : ''}</div>`
+        ).join('')}</div>`
+      : '';
     return `
       <tr class="hover:bg-muted/40 transition-colors ${isDone ? 'row-done' : ''}">
         <td class="px-4 py-3"><input type="checkbox" class="shadcn-checkbox row-check-input" data-check-id="${escAttr(item.id)}" ${isDone ? 'checked' : ''} aria-label="Mark ${escAttr(item.name)} crafted" /></td>
         <td class="px-4 py-3"><div class="flex items-center gap-1.5"><span class="font-medium">${escHtml(item.char)}</span>${profBadge(item.profession, item.char)}</div></td>
-        <td class="px-4 py-3 font-medium">${itemLink(item)}</td>
+        <td class="px-4 py-3 font-medium">${itemLink(item)}${subHtml}</td>
         <td class="px-4 py-3 text-right font-mono tabular-nums"><span tabindex="0" class="underline decoration-dotted underline-offset-4" data-tooltip="${escAttr(item.batch_reason || 'Sized to <=4% of daily realm sales (max 60 units) and <=45% of budget cap.')}">${item.make_units}</span></td>
         <td class="px-4 py-3 font-mono text-xs text-muted-foreground">${escHtml(item.stacks)}</td>
         <td class="px-4 py-3 text-right font-mono tabular-nums">${fmtCoins(item.target_sell)}</td>
@@ -536,6 +555,17 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+function fmtHistoryLabel(point, sameDay) {
+  if (!point) return '';
+  if (sameDay && point.ts) {
+    const dt = new Date(point.ts);
+    if (!Number.isNaN(dt.getTime())) {
+      return dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    }
+  }
+  return point.date || '';
+}
+
 function renderGoldSparkline(historyPoints, fallbackGold) {
   const hasHistory = Array.isArray(historyPoints) && historyPoints.length > 0;
   if (!hasHistory) {
@@ -544,9 +574,9 @@ function renderGoldSparkline(historyPoints, fallbackGold) {
       latestHtml: fmtCoins(fallbackGold),
       bodyHtml: `<div class="h-24 flex flex-col items-center justify-center rounded-md border border-dashed text-center px-4 space-y-1">
         <div class="text-sm font-mono font-semibold tabular-nums">${fmtCoins(fallbackGold)}</div>
-        <p class="text-[11px] text-muted-foreground">No history yet — run daily scans to build your gold curve.</p>
+        <p class="text-[11px] text-muted-foreground">No history yet — run scans to build your gold curve.</p>
       </div>`,
-      footerHtml: '<span>Daily history</span>',
+      footerHtml: '<span>Scan history</span>',
     };
   }
   const vals = historyPoints.map((p) => Number(p.liquid_gold) || 0);
@@ -585,13 +615,16 @@ function renderGoldSparkline(historyPoints, fallbackGold) {
        </svg>`
     : `<div class="h-24 flex flex-col items-center justify-center rounded-md border border-dashed text-center px-4 space-y-1">
          <div class="text-sm font-mono font-semibold tabular-nums">${fmtCoins(vals[0] || 0)}</div>
-         <p class="text-[11px] text-muted-foreground">Day 1 tracked — run daily scans to build your gold curve.</p>
+         <p class="text-[11px] text-muted-foreground">1 scan tracked — run another scan after gold changes to build your curve.</p>
        </div>`;
+  const firstPt = historyPoints[0];
+  const lastPt = historyPoints[historyPoints.length - 1];
+  const sameDay = Boolean(firstPt?.date && firstPt.date === lastPt?.date);
   const footerHtml = historyPoints.length > 1
-    ? `<span>${escHtml(historyPoints[0]?.date || '')}</span><span>Range: ${fmtCoins(minV)} – ${fmtCoins(maxV)}</span><span>${escHtml(historyPoints[historyPoints.length - 1]?.date || '')}</span>`
-    : `<span>${escHtml(historyPoints[0]?.date || '')}</span><span>Daily history</span>`;
+    ? `<span>${escHtml(fmtHistoryLabel(firstPt, sameDay))}</span><span>Range: ${fmtCoins(minV)} – ${fmtCoins(maxV)}</span><span>${escHtml(fmtHistoryLabel(lastPt, sameDay))}</span>`
+    : `<span>${escHtml(fmtHistoryLabel(firstPt, true))}</span><span>Scan history</span>`;
   return {
-    subtitle: `${historyPoints.length} snapshot${historyPoints.length === 1 ? '' : 's'} tracked`,
+    subtitle: `${historyPoints.length} scan${historyPoints.length === 1 ? '' : 's'} tracked`,
     latestHtml: fmtCoins(vals[vals.length - 1] || 0),
     bodyHtml,
     footerHtml,
@@ -977,7 +1010,11 @@ function applyNewPayload(json, elapsedSec) {
   checked = readStoredJson(STORAGE_KEY, {});
   renderAll();
   const dur = elapsedSec !== null ? ` in ${elapsedSec}s` : '';
-  showBanner(`Scan complete${dur} — loaded ${DATA.crafts.length} crafts, est. +${(DATA.summary.total_profit / 10000).toFixed(2)}g/day.`, 'success');
+  if (DATA.meta?.ah_stale) {
+    showBanner(`Local gold & roster refreshed${dur} — forever-ah.com was unavailable, so cached AH prices were kept.`, 'info');
+  } else {
+    showBanner(`Scan complete${dur} — loaded ${DATA.crafts.length} crafts, est. +${(DATA.summary.total_profit / 10000).toFixed(2)}g/day.`, 'success');
+  }
 }
 
 async function pollUntilScanFinishes(initialElapsed = 0) {

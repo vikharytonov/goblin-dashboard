@@ -17,6 +17,7 @@ from ah_scanner.config import (
     CONFIG_PATH,
     DEFAULT_CONFIG,
     ROLE_PRESETS,
+    atomic_write_text,
     detect_wow_accounts,
     is_allowed_host,
     is_same_origin_post,
@@ -29,27 +30,74 @@ from ah_scanner.planner import build_milestones, build_plan, load_history_series
 from ah_scanner.renderer import refresh_html_template, render_report
 
 
+def _load_ah_cache(cache_path: Path, house_key: int) -> dict | None:
+    if not cache_path.exists():
+        return None
+    try:
+        data = json.loads(cache_path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and int(data.get("house_key", -1)) == house_key:
+            return data
+    except Exception:
+        return None
+    return None
+
+
+def _save_ah_cache(
+    cache_path: Path,
+    house_key: int,
+    consumes_key: list[str],
+    house_meta: dict,
+    recipes: list[dict],
+    consumes: list[dict],
+) -> None:
+    payload = {
+        "house_key": house_key,
+        "last_snapshot": house_meta.get("last_snapshot"),
+        "consumes_key": list(consumes_key),
+        "house_meta": house_meta,
+        "recipes": recipes,
+        "consumes": consumes,
+    }
+    atomic_write_text(cache_path, json.dumps(payload))
+
+
+def _fetch_ah_data(house_key: int, consumes_cfg: list[str], cache_path: Path) -> tuple[list[dict], dict, list[dict], bool]:
+    cached = _load_ah_cache(cache_path, house_key)
+    if cached and cached.get("consumes_key") == consumes_cfg and cached.get("last_snapshot"):
+        try:
+            houses = fetch_houses()
+            match = next((h for h in houses if int(h.get("house_key", -1)) == house_key), None)
+            if match and match.get("last_snapshot") == cached["last_snapshot"]:
+                print(f"AH snapshot unchanged ({cached['last_snapshot']}); using cached market data.", flush=True)
+                return cached.get("recipes", []), cached.get("house_meta", {}), cached.get("consumes", []), False
+        except Exception as exc:
+            print(f"[warn] Snapshot check failed ({exc}); fetching live AH data.", flush=True)
+
+    try:
+        recipes, house_meta = fetch_all_crafting(house_key)
+        consumes = fetch_raid_consumes(house_key, consumes_cfg)
+        _save_ah_cache(cache_path, house_key, consumes_cfg, house_meta, recipes, consumes)
+        return recipes, house_meta, consumes, False
+    except Exception as exc:
+        if cached:
+            print(f"[warn] AH API unavailable ({exc}); reusing cached snapshot {cached.get('last_snapshot')}.", flush=True)
+            return cached.get("recipes", []), cached.get("house_meta", {}), cached.get("consumes", []), True
+        raise
+
+
 def run_scan(cfg: dict, out_path: Path, needs_setup: bool = False) -> dict:
     wow_dir = cfg.get("wow_dir", "")
     sv_dir = Path(wow_dir) / "SavedVariables" if wow_dir else Path("/nonexistent")
     characters = parse_syndicator(sv_dir)
     attach_professions(sv_dir, characters)
-    liquid_gold = sum(c["money"] for c in characters)
+    liquid_gold = sum(c["money"] for c in characters if c.get("show_gold", True))
     budget_pct = float(cfg.get("budget_pct", DEFAULT_CONFIG["budget_pct"]))
     budget_cap = max(50000, int(liquid_gold * budget_pct)) if liquid_gold else 250000
 
-    history_path = BASE_DIR / "history.json"
-    if needs_setup:
-        gold_delta, char_deltas, history_count = None, {}, 0
-        history_series = []
-    else:
-        gold_delta, char_deltas, history_count = update_history(history_path, characters, liquid_gold)
-        history_series = load_history_series(history_path, limit=14)
-
     house_key = int(cfg.get("house_key", DEFAULT_CONFIG["house_key"]))
+    consumes_cfg = list(cfg.get("consumes", ROLE_PRESETS["Prot Warrior"]))
     print(f"Loaded {len(characters)} characters ({liquid_gold // 10000}g {(liquid_gold % 10000) // 100}s liquid). Scanning house {house_key}...", flush=True)
-    recipes, house_meta = fetch_all_crafting(house_key)
-    consumes = fetch_raid_consumes(house_key, cfg.get("consumes", ROLE_PRESETS["Prot Warrior"]))
+    recipes, house_meta, consumes, ah_stale = _fetch_ah_data(house_key, consumes_cfg, BASE_DIR / "ah_cache.json")
     shopping, crafts, plan_totals = build_plan(
         characters,
         recipes,
@@ -58,6 +106,14 @@ def run_scan(cfg: dict, out_path: Path, needs_setup: bool = False) -> dict:
         int(cfg.get("max_crafts", DEFAULT_CONFIG["max_crafts"])),
     )
     milestones = build_milestones(characters)
+
+    history_path = BASE_DIR / "history.json"
+    if needs_setup:
+        gold_delta, char_deltas, history_count = None, {}, 0
+        history_series = []
+    else:
+        gold_delta, char_deltas, history_count = update_history(history_path, characters, liquid_gold)
+        history_series = load_history_series(history_path, limit=30)
 
     now = datetime.now(timezone.utc)
     realm_label = cfg.get("realm_label") or f"{house_meta.get('region', 'eu').upper()} {house_meta.get('name', 'AH')}"
@@ -72,6 +128,7 @@ def run_scan(cfg: dict, out_path: Path, needs_setup: bool = False) -> dict:
             "generated_date": now.strftime("%Y-%m-%d"),
             "history_count": history_count,
             "needs_setup": needs_setup,
+            "ah_stale": ah_stale,
         },
         "summary": {
             "liquid_gold": liquid_gold,

@@ -1,3 +1,4 @@
+import gzip
 import json
 import os
 import re
@@ -7,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from ah_scanner import api, config, lua_parser, renderer
+from ah_scanner import api, config, lua_parser, renderer, server
 
 ROOT = Path(__file__).resolve().parent.parent
 WEB_DIR = ROOT / "web"
@@ -44,6 +45,54 @@ class TestRaidConsumesLogic(unittest.TestCase):
             rows = api.fetch_raid_consumes(22, ["Elixir of the Mongoose"])
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["signal"], "NO SUPPLY")
+
+    def test_fetch_json_decompresses_gzip_and_uses_45s_timeout(self) -> None:
+        raw_gz = gzip.compress(b'{"ok": true}')
+
+        class FakeResp:
+            headers = {"Content-Encoding": "gzip"}
+
+            def read(self) -> bytes:
+                return raw_gz
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+        captured = {}
+
+        def fake_urlopen(req, timeout=None):
+            captured["accept_encoding"] = req.get_header("Accept-encoding")
+            captured["timeout"] = timeout
+            return FakeResp()
+
+        with mock.patch.object(api.urllib.request, "urlopen", side_effect=fake_urlopen):
+            data = api.fetch_json("https://example.test/v1/test")
+        self.assertEqual(data, {"ok": True})
+        self.assertEqual(captured["accept_encoding"], "gzip")
+        self.assertEqual(captured["timeout"], 45.0)
+
+    def test_fetch_raid_consumes_skips_single_timed_out_item(self) -> None:
+        good_resp = {
+            "rows": [
+                {
+                    "item": {"item_id": 13452, "name": "Elixir of the Mongoose"},
+                    "current": {"min_unit": 8800},
+                    "stats": {"market_value": 10000, "trend_pct": 0.0, "sold_per_day": 500},
+                }
+            ]
+        }
+
+        def fake_fetch(url: str):
+            if "Broken" in url:
+                raise TimeoutError("timed out")
+            return good_resp
+
+        with mock.patch.object(api, "fetch_json", side_effect=fake_fetch):
+            rows = api.fetch_raid_consumes(22, ["Broken Potion", "Elixir of the Mongoose"])
+        self.assertEqual([r["name"] for r in rows], ["Elixir of the Mongoose"])
 
 
 class TestLuaParsing(unittest.TestCase):
@@ -107,6 +156,32 @@ ForeverArtisan_AlchemyDB = {
         self.assertEqual(chars[0]["professions"], [{"name": "Alchemy", "skill": 275, "max": 300}])
         self.assertIn("elixir of the mongoose", chars[0]["learned"].get("Alchemy", set()))
 
+    def test_parse_syndicator_tracks_hidden_gold_flag(self) -> None:
+        lua = """
+SYNDICATOR_DATA = {
+    ["Characters"] = {
+        ["Visible-PvE"] = {
+            ["money"] = 100000,
+            ["details"] = { ["show"] = { ["gold"] = true } },
+        },
+        ["Hidden-PvE"] = {
+            ["money"] = 500000,
+            ["details"] = { ["show"] = { ["gold"] = false } },
+        },
+        ["Default-PvE"] = {
+            ["money"] = 25000,
+        },
+    },
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            sv = Path(tmp)
+            (sv / "Syndicator.lua").write_text(lua, encoding="utf-8")
+            chars = {c["name"]: c for c in lua_parser.parse_syndicator(sv)}
+        self.assertTrue(chars["Visible"]["show_gold"])
+        self.assertFalse(chars["Hidden"]["show_gold"])
+        self.assertTrue(chars["Default"]["show_gold"])
+
 
 class TestServerSecurityAndAtomicWrites(unittest.TestCase):
     def test_host_validation_blocks_dns_rebinding(self) -> None:
@@ -133,6 +208,129 @@ class TestServerSecurityAndAtomicWrites(unittest.TestCase):
             config.atomic_write_text(target, '{"ok": true}')
             self.assertEqual(target.read_text(encoding="utf-8"), '{"ok": true}')
             self.assertEqual(os.listdir(tmp), ["out.json"])
+
+    def test_run_scan_does_not_mutate_history_when_api_fails(self) -> None:
+        lua = """
+SYNDICATOR_DATA = {
+    ["Characters"] = {
+        ["Thrall-PvE"] = { ["money"] = 600000 },
+    },
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sv = base / "acc" / "SavedVariables"
+            sv.mkdir(parents=True)
+            (sv / "Syndicator.lua").write_text(lua, encoding="utf-8")
+            history_path = base / "history.json"
+            original = json.dumps([{"date": "2026-12-15", "liquid_gold": 900000, "characters": {}}])
+            history_path.write_text(original, encoding="utf-8")
+            cfg = {"wow_dir": str(base / "acc"), "house_key": 22}
+            with (
+                mock.patch.object(server, "BASE_DIR", base),
+                mock.patch.object(server, "fetch_all_crafting", side_effect=TimeoutError("timed out")),
+            ):
+                with self.assertRaises(TimeoutError):
+                    server.run_scan(cfg, base / "report.html", needs_setup=False)
+            self.assertEqual(history_path.read_text(encoding="utf-8"), original)
+
+    def test_run_scan_excludes_hidden_gold_characters_from_liquid_gold(self) -> None:
+        lua = """
+SYNDICATOR_DATA = {
+    ["Characters"] = {
+        ["Main-PvE"] = {
+            ["money"] = 100000,
+            ["details"] = { ["show"] = { ["gold"] = true } },
+        },
+        ["BankAlt-PvE"] = {
+            ["money"] = 500000,
+            ["details"] = { ["show"] = { ["gold"] = false } },
+        },
+    },
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sv = base / "acc" / "SavedVariables"
+            sv.mkdir(parents=True)
+            (sv / "Syndicator.lua").write_text(lua, encoding="utf-8")
+            cfg = {"wow_dir": str(base / "acc"), "house_key": 22}
+            with (
+                mock.patch.object(server, "BASE_DIR", base),
+                mock.patch.object(server, "fetch_all_crafting", return_value=([], {"house_id": 114, "name": "PvE", "region": "eu"})),
+                mock.patch.object(server, "fetch_raid_consumes", return_value=[]),
+            ):
+                payload = server.run_scan(cfg, base / "report.html", needs_setup=False)
+            self.assertEqual(payload["summary"]["liquid_gold"], 100000)
+            self.assertEqual(len(payload["characters"]), 2)
+
+    def test_run_scan_reuses_ah_cache_when_snapshot_unchanged(self) -> None:
+        lua = """
+SYNDICATOR_DATA = {
+    ["Characters"] = {
+        ["Main-PvE"] = { ["money"] = 250000 },
+    },
+}
+"""
+        consumes_cfg = ["Elixir of the Mongoose"]
+        cache_data = {
+            "house_key": 22,
+            "last_snapshot": "2026-12-15T18:00:00Z",
+            "consumes_key": consumes_cfg,
+            "house_meta": {"house_id": 114, "name": "PvE", "region": "eu", "last_snapshot": "2026-12-15T18:00:00Z"},
+            "recipes": [],
+            "consumes": [{"name": "Elixir of the Mongoose", "min": 8800, "mv": 10000, "signal": "BUY DIP"}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sv = base / "acc" / "SavedVariables"
+            sv.mkdir(parents=True)
+            (sv / "Syndicator.lua").write_text(lua, encoding="utf-8")
+            (base / "ah_cache.json").write_text(json.dumps(cache_data), encoding="utf-8")
+            cfg = {"wow_dir": str(base / "acc"), "house_key": 22, "consumes": consumes_cfg}
+            with (
+                mock.patch.object(server, "BASE_DIR", base),
+                mock.patch.object(server, "fetch_houses", return_value=[{"house_key": 22, "last_snapshot": "2026-12-15T18:00:00Z"}]),
+                mock.patch.object(server, "fetch_all_crafting", side_effect=AssertionError("should use cache")),
+                mock.patch.object(server, "fetch_raid_consumes", side_effect=AssertionError("should use cache")),
+            ):
+                payload = server.run_scan(cfg, base / "report.html", needs_setup=False)
+            self.assertEqual(payload["summary"]["liquid_gold"], 250000)
+            self.assertEqual(len(payload["consumes"]), 1)
+            self.assertFalse(payload["meta"]["ah_stale"])
+
+    def test_run_scan_falls_back_to_ah_cache_on_api_outage(self) -> None:
+        lua = """
+SYNDICATOR_DATA = {
+    ["Characters"] = {
+        ["Main-PvE"] = { ["money"] = 300000 },
+    },
+}
+"""
+        consumes_cfg = ["Elixir of the Mongoose"]
+        cache_data = {
+            "house_key": 22,
+            "last_snapshot": "2026-12-15T18:00:00Z",
+            "consumes_key": consumes_cfg,
+            "house_meta": {"house_id": 114, "name": "PvE", "region": "eu", "last_snapshot": "2026-12-15T18:00:00Z"},
+            "recipes": [],
+            "consumes": [{"name": "Elixir of the Mongoose", "min": 8800, "mv": 10000, "signal": "BUY DIP"}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sv = base / "acc" / "SavedVariables"
+            sv.mkdir(parents=True)
+            (sv / "Syndicator.lua").write_text(lua, encoding="utf-8")
+            (base / "ah_cache.json").write_text(json.dumps(cache_data), encoding="utf-8")
+            cfg = {"wow_dir": str(base / "acc"), "house_key": 22, "consumes": consumes_cfg}
+            with (
+                mock.patch.object(server, "BASE_DIR", base),
+                mock.patch.object(server, "fetch_houses", side_effect=TimeoutError("503")),
+                mock.patch.object(server, "fetch_all_crafting", side_effect=TimeoutError("timed out")),
+            ):
+                payload = server.run_scan(cfg, base / "report.html", needs_setup=False)
+            self.assertEqual(payload["summary"]["liquid_gold"], 300000)
+            self.assertTrue(payload["meta"]["ah_stale"])
 
 
 class TestTemplateSecurity(unittest.TestCase):

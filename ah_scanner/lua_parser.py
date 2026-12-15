@@ -61,6 +61,11 @@ def parse_syndicator(sv_dir: Path) -> list[dict]:
         cls = (re.search(r'\["className"\]\s*=\s*"([^"]+)"', body) or ["", "?"])[1]
         race = (re.search(r'\["race"\]\s*=\s*"([^"]+)"', body) or ["", "?"])[1]
         faction = (re.search(r'\["faction"\]\s*=\s*"([^"]+)"', body) or ["", "?"])[1]
+        dm = re.search(r'\["details"\]\s*=\s*\{', body)
+        details_block = extract_lua_block(body, dm.end() - 1) if dm else ""
+        sm = re.search(r'\["show"\]\s*=\s*\{', details_block)
+        show_block = extract_lua_block(details_block, sm.end() - 1) if sm else ""
+        show_gold = not bool(re.search(r'\["gold"\]\s*=\s*false\b', show_block))
         lvls = [int(x) for x in re.findall(r"\|Hitem:\d+::::::::(\d+):", body) if 1 <= int(x) <= 60]
         equipped_ids = set(re.findall(r'\["itemID"\]\s*=\s*(\d+),', body))
         characters.append({
@@ -71,6 +76,7 @@ def parse_syndicator(sv_dir: Path) -> list[dict]:
             "faction": faction,
             "level": max(lvls) if lvls else 1,
             "money": money,
+            "show_gold": show_gold,
             "equipped_ids": equipped_ids,
             "guid": None,
             "professions": [],

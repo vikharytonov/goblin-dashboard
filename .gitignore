@@ -1,6 +1,7 @@
 # Local user config, character gold/progress history, and generated report (NEVER commit)
 config.json
 history.json
+ah_cache.json
 report.html
 
 # Python & OS artifacts

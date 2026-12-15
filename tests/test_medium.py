@@ -179,6 +179,49 @@ class TestTemplateMediumFixes(unittest.TestCase):
             self.assertEqual(len(series_after), 3)
             self.assertEqual(series_after[-1]["liquid_gold"], 850000)
 
+    def test_update_history_appends_same_day_when_gold_changes_and_dedupes_unchanged(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hpath = Path(tmp) / "history.json"
+            c1 = [{"name": "Thrall", "level": 60, "money": 500000, "professions": []}]
+            d1, cd1, n1 = planner.update_history(hpath, c1, 500000)
+            self.assertIsNone(d1)
+            self.assertIsNone(cd1["Thrall"])
+            self.assertEqual(n1, 1)
+
+            d2, cd2, n2 = planner.update_history(hpath, c1, 500000)
+            self.assertEqual(d2, 0)
+            self.assertEqual(cd2["Thrall"], 0)
+            self.assertEqual(n2, 1)
+
+            c3 = [{"name": "Thrall", "level": 60, "money": 620000, "professions": []}]
+            d3, cd3, n3 = planner.update_history(hpath, c3, 620000)
+            self.assertEqual(d3, 120000)
+            self.assertEqual(cd3["Thrall"], 120000)
+            self.assertEqual(n3, 2)
+
+            c4 = [{"name": "Thrall", "level": 60, "money": 580000, "professions": []}]
+            d4, cd4, n4 = planner.update_history(hpath, c4, 580000)
+            self.assertEqual(d4, -40000)
+            self.assertEqual(cd4["Thrall"], -40000)
+            self.assertEqual(n4, 3)
+
+            series = planner.load_history_series(hpath)
+            self.assertEqual([p["liquid_gold"] for p in series], [500000, 620000, 580000])
+            self.assertTrue(all(p.get("ts") for p in series))
+
+    def test_load_history_series_defaults_to_30_points(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hpath = Path(tmp) / "history.json"
+            entries = [
+                {"date": "2026-12-15", "ts": f"2026-12-15T10:{i:02d}:00Z", "liquid_gold": 100000 + i * 1000}
+                for i in range(35)
+            ]
+            hpath.write_text(json.dumps(entries), encoding="utf-8")
+            series = planner.load_history_series(hpath)
+            self.assertEqual(len(series), 30)
+            self.assertEqual(series[0]["liquid_gold"], 105000)
+            self.assertEqual(series[-1]["ts"], "2026-12-15T10:34:00Z")
+
     def test_planner_returns_filter_stats_and_unused_budget_advice(self) -> None:
         recipes = [
             # Qualifying recipe (small spend compared to 500k cap)
@@ -222,6 +265,190 @@ class TestTemplateMediumFixes(unittest.TestCase):
         self.assertEqual(stats["skipped_low_roi"], 1)
         self.assertGreater(stats["unused_budget"], 0)
         self.assertIn("Min Daily Sales", totals["spend_advice"])
+
+    def test_craft_vs_buy_substitutes_cheaper_cross_character_subcraft(self) -> None:
+        characters = [
+            {
+                "name": "Neru Ironhoof",
+                "learned": {"Engineering": {"free action widget"}},
+                "professions": [],
+            },
+            {
+                "name": "Neru Ironblade",
+                "learned": {"Alchemy": {"blackmouth oil"}},
+                "professions": [],
+            },
+        ]
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Free Action Widget",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 2500,
+                "item": {"item_id": 5001, "name": "Free Action Widget"},
+                "reagents": [{"item_id": 6370, "name": "Blackmouth Oil", "quantity": 1, "unit_price": 2000}],
+            },
+            {
+                "complete": True,
+                "profession": "Alchemy",
+                "recipe_name": "Blackmouth Oil",
+                "sold_per_day": 10,
+                "crafted_quantity": 1,
+                "unit_value": 2000,
+                "item": {"item_id": 6370, "name": "Blackmouth Oil"},
+                "reagents": [
+                    {"item_id": 6358, "name": "Oily Blackmouth", "quantity": 2, "unit_price": 400},
+                    {"item_id": 3371, "name": "Empty Vial", "quantity": 1, "unit_price": 50},
+                ],
+            },
+        ]
+        shopping, crafts, totals = planner.build_plan(characters, recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        self.assertEqual(len(crafts), 1)
+        shop_names = {s["name"] for s in shopping}
+        self.assertIn("Oily Blackmouth", shop_names)
+        self.assertIn("Empty Vial", shop_names)
+        self.assertNotIn("Blackmouth Oil", shop_names)
+        self.assertEqual(len(crafts[0]["subcrafts"]), 1)
+        self.assertEqual(crafts[0]["subcrafts"][0]["name"], "Blackmouth Oil")
+        self.assertEqual(crafts[0]["subcrafts"][0]["char"], "Ironblade")
+        self.assertGreater(crafts[0]["subcrafts"][0]["savings"], 0)
+        self.assertGreater(totals["subcraft_savings"], 0)
+
+    def test_craft_vs_buy_keeps_ah_buy_when_subcraft_is_more_expensive(self) -> None:
+        characters = [
+            {"name": "Neru Ironhoof", "learned": {"Engineering": {"cheap widget"}}, "professions": []},
+            {"name": "Neru Ironblade", "learned": {"Alchemy": {"blackmouth oil"}}, "professions": []},
+        ]
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Cheap Widget",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 2000,
+                "item": {"item_id": 5002, "name": "Cheap Widget"},
+                "reagents": [{"item_id": 6370, "name": "Blackmouth Oil", "quantity": 1, "unit_price": 500}],
+            },
+            {
+                "complete": True,
+                "profession": "Alchemy",
+                "recipe_name": "Blackmouth Oil",
+                "sold_per_day": 10,
+                "crafted_quantity": 1,
+                "unit_value": 500,
+                "item": {"item_id": 6370, "name": "Blackmouth Oil"},
+                "reagents": [{"item_id": 6358, "name": "Oily Blackmouth", "quantity": 2, "unit_price": 400}],
+            },
+        ]
+        shopping, crafts, totals = planner.build_plan(characters, recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        self.assertEqual([s["name"] for s in shopping], ["Blackmouth Oil"])
+        self.assertEqual(crafts[0]["subcrafts"], [])
+        self.assertEqual(totals["subcraft_savings"], 0)
+
+    def test_craft_vs_buy_handles_cycles_and_unlearned_subcrafts(self) -> None:
+        characters = [
+            {"name": "Neru Ironhoof", "learned": {"Alchemy": {"alpha", "beta"}}, "professions": []},
+        ]
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Alchemy",
+                "recipe_name": "Alpha",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 3000,
+                "item": {"item_id": 6001, "name": "Alpha"},
+                "reagents": [{"item_id": 6002, "name": "Beta", "quantity": 1, "unit_price": 1000}],
+            },
+            {
+                "complete": True,
+                "profession": "Alchemy",
+                "recipe_name": "Beta",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 2500,
+                "item": {"item_id": 6002, "name": "Beta"},
+                "reagents": [{"item_id": 6001, "name": "Alpha", "quantity": 1, "unit_price": 900}],
+            },
+        ]
+        _, crafts, totals = planner.build_plan(characters, recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        self.assertGreaterEqual(len(crafts), 1)
+        self.assertEqual(totals["subcraft_savings"], 0)
+
+    def test_smelt_vs_buy_annotates_cheaper_ah_bar_on_shopping_list(self) -> None:
+        characters = [
+            {"name": "Neru Ironhoof", "learned": {"Blacksmithing": {"iron buckle"}}, "professions": []},
+        ]
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Blacksmithing",
+                "recipe_name": "Iron Buckle",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 1200,
+                "item": {"item_id": 7001, "name": "Iron Buckle"},
+                "reagents": [{"item_id": 3575, "name": "Iron Bar", "quantity": 1, "unit_price": 418}],
+            },
+            {
+                "complete": True,
+                "profession": "Mining",
+                "recipe_name": "Smelt Iron",
+                "sold_per_day": 1000,
+                "crafted_quantity": 1,
+                "unit_value": 418,
+                "item": {"item_id": 3575, "name": "Iron Bar"},
+                "reagents": [{"item_id": 2772, "name": "Iron Ore", "quantity": 1, "unit_price": 433}],
+            },
+        ]
+        shopping, crafts, _ = planner.build_plan(characters, recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        self.assertEqual([s["name"] for s in shopping], ["Iron Bar"])
+        cmp_info = shopping[0].get("buy_vs_craft")
+        self.assertIsNotNone(cmp_info)
+        self.assertEqual(cmp_info["action"], "buy")
+        self.assertEqual(cmp_info["alt_unit_cost"], 433)
+        self.assertEqual(cmp_info["diff_per_unit"], 15)
+        self.assertEqual(crafts[0]["subcrafts"], [])
+
+    def test_smelt_vs_buy_substitutes_cheaper_ore_and_annotates_shopping_list(self) -> None:
+        characters = [
+            {"name": "Neru Ironhoof", "learned": {"Engineering": {"thorium widget"}}, "professions": []},
+        ]
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Thorium Widget",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 4000,
+                "item": {"item_id": 7002, "name": "Thorium Widget"},
+                "reagents": [{"item_id": 12359, "name": "Thorium Bar", "quantity": 1, "unit_price": 2133}],
+            },
+            {
+                "complete": True,
+                "profession": "Mining",
+                "recipe_name": "Smelt Thorium",
+                "sold_per_day": 1000,
+                "crafted_quantity": 1,
+                "unit_value": 2133,
+                "item": {"item_id": 12359, "name": "Thorium Bar"},
+                "reagents": [{"item_id": 10620, "name": "Thorium Ore", "quantity": 1, "unit_price": 1955}],
+            },
+        ]
+        shopping, crafts, totals = planner.build_plan(characters, recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        self.assertEqual([s["name"] for s in shopping], ["Thorium Ore"])
+        cmp_info = shopping[0].get("buy_vs_craft")
+        self.assertIsNotNone(cmp_info)
+        self.assertEqual(cmp_info["action"], "craft")
+        self.assertEqual(cmp_info["target_name"], "Thorium Bar")
+        self.assertEqual(cmp_info["alt_unit_cost"], 2133)
+        self.assertEqual(cmp_info["diff_per_unit"], 178)
+        self.assertEqual(crafts[0]["subcrafts"][0]["name"], "Thorium Bar")
+        self.assertGreater(totals["subcraft_savings"], 0)
 
 
 if __name__ == "__main__":
