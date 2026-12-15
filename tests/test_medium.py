@@ -179,7 +179,7 @@ class TestTemplateMediumFixes(unittest.TestCase):
             self.assertEqual(len(series_after), 3)
             self.assertEqual(series_after[-1]["liquid_gold"], 850000)
 
-    def test_update_history_appends_same_day_when_gold_changes_and_dedupes_unchanged(self) -> None:
+    def test_update_history_appends_every_scan_and_caps_stored_entries(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             hpath = Path(tmp) / "history.json"
             c1 = [{"name": "Thrall", "level": 60, "money": 500000, "professions": []}]
@@ -191,23 +191,39 @@ class TestTemplateMediumFixes(unittest.TestCase):
             d2, cd2, n2 = planner.update_history(hpath, c1, 500000)
             self.assertEqual(d2, 0)
             self.assertEqual(cd2["Thrall"], 0)
-            self.assertEqual(n2, 1)
+            self.assertEqual(n2, 2)
 
             c3 = [{"name": "Thrall", "level": 60, "money": 620000, "professions": []}]
             d3, cd3, n3 = planner.update_history(hpath, c3, 620000)
             self.assertEqual(d3, 120000)
             self.assertEqual(cd3["Thrall"], 120000)
-            self.assertEqual(n3, 2)
-
-            c4 = [{"name": "Thrall", "level": 60, "money": 580000, "professions": []}]
-            d4, cd4, n4 = planner.update_history(hpath, c4, 580000)
-            self.assertEqual(d4, -40000)
-            self.assertEqual(cd4["Thrall"], -40000)
-            self.assertEqual(n4, 3)
+            self.assertEqual(n3, 3)
 
             series = planner.load_history_series(hpath)
-            self.assertEqual([p["liquid_gold"] for p in series], [500000, 620000, 580000])
+            self.assertEqual([p["liquid_gold"] for p in series], [500000, 500000, 620000])
             self.assertTrue(all(p.get("ts") for p in series))
+
+            # Seed 505 entries and verify update_history enforces the 500-entry cap
+            big = [{"date": "2026-12-15", "ts": f"2026-12-15T00:00:{i%60:02d}Z", "liquid_gold": i, "characters": {}} for i in range(505)]
+            hpath.write_text(json.dumps(big), encoding="utf-8")
+            _, _, capped_count = planner.update_history(hpath, c3, 620000)
+            self.assertEqual(capped_count, 500)
+            saved = json.loads(hpath.read_text(encoding="utf-8"))
+            self.assertEqual(len(saved), 500)
+
+    def test_history_guards_against_malformed_characters_and_booleans(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            hpath = Path(tmp) / "history.json"
+            hpath.write_text(json.dumps([
+                {"date": "2026-12-14", "liquid_gold": True, "characters": None},
+                {"date": "2026-12-15", "liquid_gold": 500000, "characters": {"Thrall": {"money": True}}},
+            ]), encoding="utf-8")
+            series = planner.load_history_series(hpath)
+            self.assertEqual([p["liquid_gold"] for p in series], [500000])
+            chars = [{"name": "Thrall", "level": 60, "money": 600000, "professions": []}]
+            gdelta, cdeltas, _ = planner.update_history(hpath, chars, 600000)
+            self.assertEqual(gdelta, 100000)
+            self.assertIsNone(cdeltas["Thrall"])
 
     def test_load_history_series_defaults_to_30_points(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -449,6 +465,171 @@ class TestTemplateMediumFixes(unittest.TestCase):
         self.assertEqual(cmp_info["diff_per_unit"], 178)
         self.assertEqual(crafts[0]["subcrafts"][0]["name"], "Thorium Bar")
         self.assertGreater(totals["subcraft_savings"], 0)
+
+    def test_fractional_subcraft_keeps_shopping_spend_equal_to_total_spend(self) -> None:
+        characters = [
+            {"name": "Neru Ironhoof", "learned": {"Engineering": {"bronze gadget"}}, "professions": []},
+        ]
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Bronze Gadget",
+                "sold_per_day": 150,
+                "crafted_quantity": 1,
+                "unit_value": 1500,
+                "item": {"item_id": 8001, "name": "Bronze Gadget"},
+                "reagents": [{"item_id": 2841, "name": "Bronze Bar", "quantity": 1, "unit_price": 400}],
+            },
+            {
+                "complete": True,
+                "profession": "Mining",
+                "recipe_name": "Smelt Bronze",
+                "sold_per_day": 1000,
+                "crafted_quantity": 3,
+                "unit_value": 400,
+                "item": {"item_id": 2841, "name": "Bronze Bar"},
+                "reagents": [
+                    {"item_id": 2840, "name": "Copper Bar", "quantity": 1, "unit_price": 200},
+                    {"item_id": 3576, "name": "Tin Bar", "quantity": 1, "unit_price": 200},
+                ],
+            },
+        ]
+        # 10 crafts * (1/3) = 3.33 -> ceils to 4 Copper + 4 Tin (spend=1600, not unrounded 1330)
+        shopping, crafts, totals = planner.build_plan(characters, recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        self.assertEqual(len(crafts), 1)
+        self.assertEqual(sum(s["spend"] for s in shopping), totals["total_spend"])
+        self.assertLessEqual(totals["total_spend"], 500000)
+
+    def test_nested_two_level_subcraft_does_not_double_count_savings(self) -> None:
+        characters = [
+            {"name": "Neru Ironhoof", "learned": {"Engineering": {"mega bomb", "outer part", "inner part"}}, "professions": []},
+        ]
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Mega Bomb",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 3000,
+                "item": {"item_id": 8101, "name": "Mega Bomb"},
+                "reagents": [{"item_id": 8102, "name": "Outer Part", "quantity": 1, "unit_price": 1000}],
+            },
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Outer Part",
+                "sold_per_day": 10,
+                "crafted_quantity": 1,
+                "unit_value": 1000,
+                "item": {"item_id": 8102, "name": "Outer Part"},
+                "reagents": [{"item_id": 8103, "name": "Inner Part", "quantity": 1, "unit_price": 800}],
+            },
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Inner Part",
+                "sold_per_day": 10,
+                "crafted_quantity": 1,
+                "unit_value": 800,
+                "item": {"item_id": 8103, "name": "Inner Part"},
+                "reagents": [{"item_id": 8104, "name": "Raw Ore", "quantity": 1, "unit_price": 500}],
+            },
+        ]
+        _, crafts, totals = planner.build_plan(characters, recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        self.assertEqual(len(crafts), 1)
+        # Outer Part AH is 1000, Raw Ore is 500 -> max savings is 500 per craft, NEVER 800
+        expected_max = 500 * crafts[0]["make_units"]
+        self.assertEqual(totals["subcraft_savings"], expected_max)
+        self.assertEqual(sum(sc["savings"] for sc in crafts[0]["subcrafts"]), expected_max)
+
+    def test_multi_craft_shopping_preserves_distinct_buy_vs_craft_hints(self) -> None:
+        characters = [
+            {"name": "Neru Ironhoof", "learned": {"Engineering": {"item a", "item b"}}, "professions": []},
+        ]
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Item A",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 4000,
+                "item": {"item_id": 8201, "name": "Item A"},
+                "reagents": [{"item_id": 12359, "name": "Thorium Bar", "quantity": 1, "unit_price": 2100}],
+            },
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Item B",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 4000,
+                "item": {"item_id": 8202, "name": "Item B"},
+                "reagents": [{"item_id": 12360, "name": "Heavy Thorium Bar", "quantity": 1, "unit_price": 2500}],
+            },
+            {
+                "complete": True,
+                "profession": "Mining",
+                "recipe_name": "Smelt Thorium",
+                "sold_per_day": 1000,
+                "crafted_quantity": 1,
+                "unit_value": 2100,
+                "item": {"item_id": 12359, "name": "Thorium Bar"},
+                "reagents": [{"item_id": 10620, "name": "Thorium Ore", "quantity": 1, "unit_price": 1900}],
+            },
+            {
+                "complete": True,
+                "profession": "Mining",
+                "recipe_name": "Smelt Heavy Thorium",
+                "sold_per_day": 1000,
+                "crafted_quantity": 1,
+                "unit_value": 2500,
+                "item": {"item_id": 12360, "name": "Heavy Thorium Bar"},
+                "reagents": [{"item_id": 10620, "name": "Thorium Ore", "quantity": 1, "unit_price": 1900}],
+            },
+        ]
+        shopping, _, _ = planner.build_plan(characters, recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        self.assertEqual(len(shopping), 1)
+        hints = shopping[0].get("buy_vs_craft_list", [])
+        self.assertEqual({h["target_name"] for h in hints}, {"Thorium Bar", "Heavy Thorium Bar"})
+
+    def test_small_batch_skips_craft_when_ceiled_subcraft_turns_unprofitable(self) -> None:
+        characters = [
+            {"name": "Neru Ironhoof", "learned": {"Engineering": {"tight gadget"}}, "professions": []},
+        ]
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Tight Gadget",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 1000,
+                "item": {"item_id": 8301, "name": "Tight Gadget"},
+                "reagents": [{"item_id": 2841, "name": "Bronze Bar", "quantity": 1, "unit_price": 800}],
+            },
+            {
+                "complete": True,
+                "profession": "Mining",
+                "recipe_name": "Smelt Bronze",
+                "sold_per_day": 1000,
+                "crafted_quantity": 2,
+                "unit_value": 800,
+                "item": {"item_id": 2841, "name": "Bronze Bar"},
+                "reagents": [
+                    {"item_id": 2840, "name": "Copper Bar", "quantity": 1, "unit_price": 600},
+                    {"item_id": 3576, "name": "Tin Bar", "quantity": 1, "unit_price": 600},
+                ],
+            },
+        ]
+        # Unrounded subcraft cost = 600 (< 800 AH), revenue_net = 950 (58% ROI),
+        # but budget_cap=1500 trims to crafts_count=1 where ceiled batch_cost = 1200 > 950!
+        shopping, crafts, totals = planner.build_plan(characters, recipes, budget_cap=1500, min_sold=100, max_crafts=6)
+        self.assertEqual(crafts, [])
+        self.assertEqual(shopping, [])
+        self.assertEqual(totals["total_profit"], 0)
 
 
 if __name__ == "__main__":

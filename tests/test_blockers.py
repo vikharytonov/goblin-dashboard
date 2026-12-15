@@ -332,6 +332,63 @@ SYNDICATOR_DATA = {
             self.assertEqual(payload["summary"]["liquid_gold"], 300000)
             self.assertTrue(payload["meta"]["ah_stale"])
 
+    def test_run_scan_ignores_malformed_ah_cache_and_filters_fallback_consumes(self) -> None:
+        lua = """
+SYNDICATOR_DATA = {
+    ["Characters"] = {
+        ["Main-PvE"] = { ["money"] = 300000 },
+    },
+}
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            sv = base / "acc" / "SavedVariables"
+            sv.mkdir(parents=True)
+            (sv / "Syndicator.lua").write_text(lua, encoding="utf-8")
+            # Malformed cache (recipes: null) must be ignored cleanly
+            (base / "ah_cache.json").write_text(json.dumps({
+                "house_key": 22,
+                "last_snapshot": "2026-12-15T18:00:00Z",
+                "consumes_key": ["Elixir of the Mongoose"],
+                "house_meta": None,
+                "recipes": None,
+                "consumes": [],
+            }), encoding="utf-8")
+            cfg = {"wow_dir": str(base / "acc"), "house_key": 22, "consumes": ["Elixir of the Mongoose"]}
+            with (
+                mock.patch.object(server, "BASE_DIR", base),
+                mock.patch.object(server, "fetch_all_crafting", return_value=([], {"house_id": 114, "name": "PvE", "region": "eu", "last_snapshot": "2026-12-15T19:00:00Z"})),
+                mock.patch.object(server, "fetch_raid_consumes", return_value=[]),
+            ):
+                payload = server.run_scan(cfg, base / "report.html", needs_setup=False)
+            self.assertFalse(payload["meta"]["ah_stale"])
+
+            # Valid cache with extra consumes: outage fallback filters to requested consumes_cfg
+            (base / "ah_cache.json").write_text(json.dumps({
+                "house_key": 22,
+                "last_snapshot": "2026-12-15T19:00:00Z",
+                "consumes_key": ["Elixir of the Mongoose", "Major Mana Potion"],
+                "house_meta": {"house_id": 114, "name": "PvE", "region": "eu", "last_snapshot": "2026-12-15T19:00:00Z"},
+                "recipes": [],
+                "consumes": [
+                    {"name": "Elixir of the Mongoose", "min": 8800, "mv": 10000, "signal": "BUY DIP"},
+                    {"name": "Major Mana Potion", "min": 5000, "mv": 6000, "signal": "BUY DIP"},
+                ],
+            }), encoding="utf-8")
+            with (
+                mock.patch.object(server, "BASE_DIR", base),
+                mock.patch.object(server, "fetch_houses", side_effect=TimeoutError("503")),
+                mock.patch.object(server, "fetch_all_crafting", side_effect=TimeoutError("503")),
+            ):
+                payload2 = server.run_scan(cfg, base / "report.html", needs_setup=False)
+            self.assertTrue(payload2["meta"]["ah_stale"])
+            self.assertEqual([c["name"] for c in payload2["consumes"]], ["Elixir of the Mongoose"])
+
+    def test_template_escapes_house_key_in_dropdown(self) -> None:
+        html = renderer.build_html("{}")
+        self.assertNotIn('value="${h.house_key}"', html)
+        self.assertIn('value="${escAttr(h.house_key)}"', html)
+
 
 class TestTemplateSecurity(unittest.TestCase):
     def test_esc_attr_escapes_single_quotes_and_no_inline_onchange(self) -> None:

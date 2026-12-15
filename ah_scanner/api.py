@@ -34,8 +34,8 @@ def fetch_houses() -> list[dict]:
     houses = fetch_json(f"{API_BASE}/houses")
     return [
         {
-            "house_key": h["house_key"],
-            "house_id": h["house_id"],
+            "house_key": int(h["house_key"]),
+            "house_id": int(h["house_id"]),
             "region": h["region"],
             "name": h["name"],
             "house_type": h["house_type"],
@@ -62,13 +62,13 @@ def fetch_all_crafting(house_key: int) -> tuple[list[dict], dict]:
     return rows, first.get("house", {})
 
 
-def fetch_raid_consumes(house_key: int, consume_names: list[str]) -> list[dict]:
+def fetch_raid_consumes(house_key: int, consume_names: list[str], errors: list[str] | None = None) -> list[dict]:
     def query_one(name: str):
         try:
             d = fetch_json(f"{API_BASE}/houses/{house_key}/market?q={urllib.parse.quote(name)}&limit=25")
         except Exception as exc:
             print(f"[warn] Skipping raid consume '{name}' after API error: {exc}", flush=True)
-            return None
+            return None, name
         for row in d.get("rows", []):
             if row["item"]["name"].lower() == name.lower():
                 cur = row.get("current") or {}
@@ -103,9 +103,11 @@ def fetch_raid_consumes(house_key: int, consume_names: list[str]) -> list[dict]:
                     "signal": signal,
                     "tone": tone,
                     "note": note,
-                }
-        return None
+                }, None
+        return None, None
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(query_one, consume_names))
-    return [r for r in results if r]
+    if errors is not None:
+        errors.extend(err for _, err in results if err)
+    return [row for row, _ in results if row]

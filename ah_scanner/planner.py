@@ -2,6 +2,7 @@
 
 import json
 import math
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -29,6 +30,138 @@ VENDOR_PRICES = {
 }
 
 
+def _to_finite_int(val) -> int | None:
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val):
+        return None
+    return int(val)
+
+
+def _aggregate_reagents(reagents: list[dict]) -> list[dict]:
+    merged: dict[tuple[str, str], dict] = {}
+    for rg in reagents:
+        key = (rg["name"], rg["source"])
+        hint = rg.get("buy_vs_craft")
+        if key not in merged:
+            hints: dict[tuple[str, str], dict] = {}
+            if hint:
+                hints[(hint["action"], hint["target_name"])] = hint
+            merged[key] = {
+                "item_id": rg.get("item_id"),
+                "name": rg["name"],
+                "qty": float(rg["qty"]),
+                "price": rg["price"],
+                "source": rg["source"],
+                "hints": hints,
+            }
+        else:
+            merged[key]["qty"] += float(rg["qty"])
+            if hint:
+                merged[key]["hints"][(hint["action"], hint["target_name"])] = hint
+    return list(merged.values())
+
+
+def _batch_reagents_and_cost(reagents: list[dict], crafts_count: int) -> tuple[list[dict], int]:
+    batch = []
+    cost = 0
+    for rg in reagents:
+        qty = int(math.ceil(rg["qty"] * crafts_count - 1e-9))
+        cost += qty * rg["price"]
+        batch.append({
+            "item_id": rg.get("item_id"),
+            "name": rg["name"],
+            "qty": qty,
+            "price": rg["price"],
+            "source": rg["source"],
+            "unit_qty": rg["qty"],
+            "hints": rg.get("hints", {}),
+        })
+    return batch, cost
+
+
+@dataclass(frozen=True)
+class ReagentResolution:
+    cost: float
+    reagents: list[dict]
+    vendor_savings: float
+    subcrafts: list[dict]
+    subcraft_savings: float
+
+
+def _evaluate_subcraft(
+    name: str,
+    qty: float,
+    buy_cost: float | None,
+    sub_recipe: dict,
+    sub_owner: str,
+    craftable_by_item: dict[str, list[tuple[dict, str]]],
+    next_visited: frozenset[str],
+    depth: int,
+) -> tuple[float, bool, ReagentResolution | None] | None:
+    sub_reagents_in = sub_recipe.get("reagents") or []
+    if not sub_reagents_in:
+        return None
+    crafted_qty = max(1.0, float(sub_recipe.get("crafted_quantity") or 1.0))
+    scale = qty / crafted_qty
+    sub_cost = 0.0
+    sub_leaves: list[dict] = []
+    sub_vsav = 0.0
+    sub_steps: list[dict] = []
+    sub_csav = 0.0
+    for srg in sub_reagents_in:
+        sname = srg.get("name", "")
+        sqty = float(srg.get("quantity") or 0) * scale
+        if sname.lower() in next_visited or sqty <= 0:
+            return None
+        resolved = _resolve_reagent(
+            sname,
+            srg.get("item_id"),
+            sqty,
+            srg.get("unit_price"),
+            craftable_by_item,
+            next_visited,
+            depth + 1,
+        )
+        if resolved is None:
+            return None
+        sub_cost += resolved.cost
+        sub_leaves.extend(resolved.reagents)
+        sub_vsav += resolved.vendor_savings
+        sub_steps.extend(resolved.subcrafts)
+        sub_csav += resolved.subcraft_savings
+    if sub_cost <= 0:
+        return None
+
+    is_smelt = sub_recipe.get("profession") == "Mining"
+    if buy_cost is not None and sub_cost >= buy_cost:
+        return (sub_cost, is_smelt, None)
+
+    direct_savings = (buy_cost - sub_cost) if buy_cost is not None else 0.0
+    total_sub_savings = direct_savings if buy_cost is not None else sub_csav
+    outer_step_savings = max(0.0, direct_savings - sub_csav) if buy_cost is not None else 0.0
+    if buy_cost is not None and direct_savings > 0:
+        craft_cmp = {
+            "action": "craft",
+            "is_smelt": is_smelt,
+            "target_name": name,
+            "alt_unit_cost": int(round(buy_cost / qty)) if qty else 0,
+            "diff_per_unit": int(round(direct_savings / qty)) if qty else 0,
+        }
+        for leaf in sub_leaves:
+            leaf.setdefault("buy_vs_craft", craft_cmp)
+    step = {
+        "name": name,
+        "char": sub_owner,
+        "profession": sub_recipe.get("profession", ""),
+        "qty_per_craft": qty,
+        "savings_per_craft": outer_step_savings,
+    }
+    return (
+        sub_cost,
+        is_smelt,
+        ReagentResolution(sub_cost, sub_leaves, sub_vsav, sub_steps + [step], total_sub_savings),
+    )
+
+
 def _resolve_reagent(
     name: str,
     rg_id,
@@ -37,12 +170,11 @@ def _resolve_reagent(
     craftable_by_item: dict[str, list[tuple[dict, str]]],
     visited: frozenset[str],
     depth: int = 0,
-) -> tuple[float, list[dict], float, list[dict], float] | None:
+) -> ReagentResolution | None:
     """Resolve cheapest source (Vendor, AH, or learned sub-craft) for a reagent."""
-    if qty <= 0 or (raw_price is None and name not in VENDOR_PRICES):
-        ah_price = 0
-    else:
-        ah_price = int(raw_price) if raw_price is not None else 0
+    if qty <= 0:
+        return None
+    ah_price = int(raw_price) if raw_price is not None else 0
 
     buy_cost: float | None = None
     buy_reagents: list[dict] = []
@@ -57,90 +189,88 @@ def _resolve_reagent(
         buy_cost = ah_price * qty
         buy_reagents = [{"item_id": rg_id, "name": name, "qty": qty, "price": ah_price, "source": "AH"}]
 
-    best_craft = None
+    best_craft: ReagentResolution | None = None
     best_alt_craft: tuple[float, bool] | None = None
     key = name.lower()
     if depth < 2 and key in craftable_by_item and key not in visited:
         next_visited = visited | {key}
         for sub_recipe, sub_owner in craftable_by_item[key]:
-            sub_reagents_in = sub_recipe.get("reagents") or []
-            if not sub_reagents_in:
+            outcome = _evaluate_subcraft(
+                name, qty, buy_cost, sub_recipe, sub_owner, craftable_by_item, next_visited, depth
+            )
+            if outcome is None:
                 continue
-            crafted_qty = max(1.0, float(sub_recipe.get("crafted_quantity") or 1.0))
-            scale = qty / crafted_qty
-            sub_cost = 0.0
-            sub_leaves: list[dict] = []
-            sub_vsav = 0.0
-            sub_steps: list[dict] = []
-            sub_csav = 0.0
-            ok = True
-            for srg in sub_reagents_in:
-                sname = srg.get("name", "")
-                sqty = float(srg.get("quantity") or 0) * scale
-                if sname.lower() in next_visited or sqty <= 0:
-                    ok = False
-                    break
-                resolved = _resolve_reagent(
-                    sname,
-                    srg.get("item_id"),
-                    sqty,
-                    srg.get("unit_price"),
-                    craftable_by_item,
-                    next_visited,
-                    depth + 1,
-                )
-                if resolved is None:
-                    ok = False
-                    break
-                c_part, leaves_part, vs_part, steps_part, cs_part = resolved
-                sub_cost += c_part
-                sub_leaves.extend(leaves_part)
-                sub_vsav += vs_part
-                sub_steps.extend(steps_part)
-                sub_csav += cs_part
-            if not ok or sub_cost <= 0:
-                continue
-            is_smelt = sub_recipe.get("profession") == "Mining"
+            sub_cost, is_smelt, resolution = outcome
             if best_alt_craft is None or sub_cost < best_alt_craft[0]:
                 best_alt_craft = (sub_cost, is_smelt)
-            if buy_cost is not None and sub_cost >= buy_cost:
-                continue
-            direct_savings = (buy_cost - sub_cost) if buy_cost is not None else 0.0
-            if buy_cost is not None and direct_savings > 0:
-                craft_cmp = {
-                    "action": "craft",
-                    "is_smelt": is_smelt,
-                    "target_name": name,
-                    "alt_unit_cost": int(round(buy_cost / qty)) if qty else 0,
-                    "diff_per_unit": int(round(direct_savings / qty)) if qty else 0,
-                }
-                for leaf in sub_leaves:
-                    leaf.setdefault("buy_vs_craft", craft_cmp)
-            step = {
-                "name": name,
-                "char": sub_owner,
-                "profession": sub_recipe.get("profession", ""),
-                "qty_per_craft": qty,
-                "savings_per_craft": direct_savings,
-            }
-            candidate = (sub_cost, sub_leaves, sub_vsav, sub_steps + [step], sub_csav + direct_savings)
-            if best_craft is None or candidate[0] < best_craft[0]:
-                best_craft = candidate
+            if resolution is not None and (best_craft is None or resolution.cost < best_craft.cost):
+                best_craft = resolution
 
     if best_craft is not None:
         return best_craft
-    if buy_cost is not None:
-        if best_alt_craft is not None and buy_reagents:
-            alt_cost, alt_is_smelt = best_alt_craft
-            buy_reagents[0]["buy_vs_craft"] = {
-                "action": "buy",
-                "is_smelt": alt_is_smelt,
-                "target_name": name,
-                "alt_unit_cost": int(round(alt_cost / qty)) if qty else 0,
-                "diff_per_unit": int(round((alt_cost - buy_cost) / qty)) if qty else 0,
-            }
-        return (buy_cost, buy_reagents, buy_vendor_savings, [], 0.0)
-    return None
+    if buy_cost is None:
+        return None
+    if best_alt_craft is not None and buy_reagents:
+        alt_cost, alt_is_smelt = best_alt_craft
+        buy_reagents[0]["buy_vs_craft"] = {
+            "action": "buy",
+            "is_smelt": alt_is_smelt,
+            "target_name": name,
+            "alt_unit_cost": int(round(alt_cost / qty)) if qty else 0,
+            "diff_per_unit": int(round((alt_cost - buy_cost) / qty)) if qty else 0,
+        }
+    return ReagentResolution(buy_cost, buy_reagents, buy_vendor_savings, [], 0.0)
+
+
+def _build_shopping_list(selected: list[dict]) -> list[dict]:
+    shop_map: dict[str, dict] = {}
+    for item in selected:
+        for rg in item["reagents"]:
+            key = rg["name"]
+            qty = rg["qty"]
+            headroom = int((item["profit_per_craft"] * 0.5) / max(1, int(math.ceil(rg["unit_qty"]))))
+            recipe_max_buy = rg["price"] if rg["source"] == "Vendor" else max(
+                rg["price"],
+                min(int(rg["price"] * 1.35), rg["price"] + headroom),
+            )
+            if key not in shop_map:
+                shop_map[key] = {
+                    "item_id": rg.get("item_id"),
+                    "name": key,
+                    "qty": 0,
+                    "source": rg["source"],
+                    "current": rg["price"],
+                    "max_buy": recipe_max_buy,
+                    "spend": 0,
+                    "used_for": set(),
+                    "hints": dict(rg.get("hints", {})),
+                }
+            else:
+                shop_map[key]["max_buy"] = min(shop_map[key]["max_buy"], recipe_max_buy)
+                for hkey, hval in rg.get("hints", {}).items():
+                    shop_map[key]["hints"].setdefault(hkey, hval)
+            entry = shop_map[key]
+            entry["qty"] += qty
+            entry["spend"] += qty * rg["price"]
+            entry["used_for"].add(item["raw_name"])
+
+    shopping = []
+    for entry in sorted(shop_map.values(), key=lambda x: (x["source"] == "Vendor", -x["spend"])):
+        hints_list = list(entry["hints"].values())
+        shopping.append({
+            "id": f"shop:{entry.get('item_id') or entry['name'].lower()}",
+            "item_id": entry.get("item_id"),
+            "name": entry["name"],
+            "qty": entry["qty"],
+            "source": entry["source"],
+            "current": entry["current"],
+            "max_buy": entry["max_buy"],
+            "spend": entry["spend"],
+            "used_for": ", ".join(sorted(entry["used_for"])),
+            "buy_vs_craft": hints_list[0] if hints_list else None,
+            "buy_vs_craft_list": hints_list,
+        })
+    return shopping
 
 
 def build_plan(
@@ -223,12 +353,11 @@ def build_plan(
             if resolved is None:
                 incomplete_pricing = True
                 break
-            c_part, leaves_part, vs_part, steps_part, cs_part = resolved
-            true_cost_f += c_part
-            vendor_savings_f += vs_part
-            subcraft_savings_f += cs_part
-            eff_reagents.extend(leaves_part)
-            subcrafts.extend(steps_part)
+            true_cost_f += resolved.cost
+            vendor_savings_f += resolved.vendor_savings
+            subcraft_savings_f += resolved.subcraft_savings
+            eff_reagents.extend(resolved.reagents)
+            subcrafts.extend(resolved.subcrafts)
 
         true_cost = int(round(true_cost_f))
         vendor_savings_per_craft = int(round(vendor_savings_f))
@@ -276,6 +405,7 @@ def build_plan(
             "crafts_count": crafts_count,
             "batch_reason": batch_reason,
             "unit_val": unit_val,
+            "revenue_net": revenue_net,
             "true_cost": true_cost,
             "profit_per_craft": profit,
             "vendor_savings_per_craft": vendor_savings_per_craft,
@@ -283,7 +413,7 @@ def build_plan(
             "subcrafts": subcrafts,
             "roi": roi,
             "sold": sold,
-            "reagents": eff_reagents,
+            "reagents": _aggregate_reagents(eff_reagents),
             "score": profit * min(sold, 2000) * min(roi, 2.0),
         })
 
@@ -298,19 +428,27 @@ def build_plan(
     for c in candidates:
         if len(selected) >= max_crafts:
             break
-        batch_cost = c["crafts_count"] * c["true_cost"]
+        batch_reagents_full, batch_cost = _batch_reagents_and_cost(c["reagents"], c["crafts_count"])
         if spent + batch_cost > budget_cap:
             hit_budget_cap = True
             remaining = budget_cap - spent
-            fit = int(remaining // c["true_cost"])
+            fit = int(remaining // max(1, c["true_cost"]))
+            if fit >= 5:
+                fit = (fit // 5) * 5
+            while fit >= 1:
+                batch_reagents_full, batch_cost = _batch_reagents_and_cost(c["reagents"], fit)
+                if batch_cost <= remaining:
+                    break
+                fit -= 1
             if fit < 1:
                 continue
-            c["crafts_count"] = (fit // 5) * 5 if fit >= 5 else fit
+            c["crafts_count"] = fit
             c["batch_reason"] = "Trimmed to fit remaining daily budget cap"
-            batch_cost = c["crafts_count"] * c["true_cost"]
 
+        batch_profit = c["revenue_net"] * c["crafts_count"] - batch_cost
+        if batch_profit <= 0:
+            continue
         spent += batch_cost
-        batch_profit = c["crafts_count"] * c["profit_per_craft"]
         total_profit += batch_profit
         total_vendor_savings += c["crafts_count"] * c["vendor_savings_per_craft"]
         total_subcraft_savings += c["crafts_count"] * c["subcraft_savings_per_craft"]
@@ -318,7 +456,7 @@ def build_plan(
         make_units = int(round(c["crafts_count"] * c["crafted_qty"]))
         stack_size = 20 if make_units >= 60 else (10 if make_units % 10 == 0 and c["profession"] == "Cooking" else 5)
         n_stacks = max(1, make_units // stack_size)
-        break_even = int(math.ceil((c["true_cost"] / c["crafted_qty"]) / (1.0 - AH_CUT)))
+        break_even = int(math.ceil((batch_cost / max(1, make_units)) / (1.0 - AH_CUT)))
         label = f"{c['name']} ({c['crafts_count']} crafts)" if c["crafted_qty"] > 1 else c["name"]
         stable_craft_id = f"craft:{c['item_id'] or c['name'].lower()}"
 
@@ -341,70 +479,26 @@ def build_plan(
             "break_even": break_even,
             "net_profit": batch_profit,
             "demand": f"{int(round(c['sold'])):,}/d",
-            "reagents": c["reagents"],
+            "reagents": batch_reagents_full,
             "subcrafts": [
                 {
                     "name": sc["name"],
                     "char": sc["char"],
                     "profession": sc["profession"],
-                    "qty": int(math.ceil(sc["qty_per_craft"] * c["crafts_count"])),
+                    "qty": int(math.ceil(sc["qty_per_craft"] * c["crafts_count"] - 1e-9)),
                     "savings": int(round(sc["savings_per_craft"] * c["crafts_count"])),
                 }
                 for sc in c["subcrafts"]
             ],
             "batch_reagents": [
-                {"name": rg["name"], "qty": int(math.ceil(rg["qty"] * c["crafts_count"])), "price": rg["price"]}
-                for rg in c["reagents"]
+                {"name": rg["name"], "qty": rg["qty"], "price": rg["price"]}
+                for rg in batch_reagents_full
             ],
             "crafts_count": c["crafts_count"],
-            "profit_per_craft": c["profit_per_craft"],
+            "profit_per_craft": max(0, batch_profit // max(1, c["crafts_count"])),
         })
 
-    shop_map = {}
-    for item in selected:
-        for rg in item["reagents"]:
-            key = rg["name"]
-            qty = int(math.ceil(rg["qty"] * item["crafts_count"]))
-            headroom = int((item["profit_per_craft"] * 0.5) / max(1, int(math.ceil(rg["qty"]))))
-            recipe_max_buy = rg["price"] if rg["source"] == "Vendor" else max(
-                rg["price"],
-                min(int(rg["price"] * 1.35), rg["price"] + headroom),
-            )
-            if key not in shop_map:
-                shop_map[key] = {
-                    "item_id": rg.get("item_id"),
-                    "name": key,
-                    "qty": 0,
-                    "source": rg["source"],
-                    "current": rg["price"],
-                    "max_buy": recipe_max_buy,
-                    "spend": 0,
-                    "used_for": set(),
-                    "buy_vs_craft": rg.get("buy_vs_craft"),
-                }
-            else:
-                shop_map[key]["max_buy"] = min(shop_map[key]["max_buy"], recipe_max_buy)
-                if not shop_map[key].get("buy_vs_craft") and rg.get("buy_vs_craft"):
-                    shop_map[key]["buy_vs_craft"] = rg["buy_vs_craft"]
-            entry = shop_map[key]
-            entry["qty"] += qty
-            entry["spend"] += qty * rg["price"]
-            entry["used_for"].add(item["raw_name"])
-
-    shopping = []
-    for entry in sorted(shop_map.values(), key=lambda x: (x["source"] == "Vendor", -x["spend"])):
-        shopping.append({
-            "id": f"shop:{entry.get('item_id') or entry['name'].lower()}",
-            "item_id": entry.get("item_id"),
-            "name": entry["name"],
-            "qty": entry["qty"],
-            "source": entry["source"],
-            "current": entry["current"],
-            "max_buy": entry["max_buy"],
-            "spend": entry["spend"],
-            "used_for": ", ".join(sorted(entry["used_for"])),
-            "buy_vs_craft": entry.get("buy_vs_craft"),
-        })
+    shopping = _build_shopping_list(selected)
 
     crafts_out = [
         {k: v for k, v in item.items() if k not in ("reagents", "crafts_count", "profit_per_craft", "raw_name")}
@@ -530,10 +624,13 @@ def load_history_series(history_path: Path, limit: int = 30) -> list[dict]:
         if not isinstance(entry, dict) or not entry.get("date"):
             continue
         raw_gold = entry.get("liquid_gold")
-        try:
-            gold_val = 0 if raw_gold is None else int(raw_gold)
-        except (TypeError, ValueError):
-            continue
+        if raw_gold is None:
+            gold_val = 0
+        else:
+            parsed_gold = _to_finite_int(raw_gold)
+            if parsed_gold is None:
+                continue
+            gold_val = parsed_gold
         points.append({
             "date": str(entry["date"]),
             "ts": str(entry.get("ts") or ""),
@@ -560,13 +657,15 @@ def update_history(history_path: Path, characters: list[dict], liquid_gold: int)
     now = datetime.now(timezone.utc)
     today = now.strftime("%Y-%m-%d")
     prev = history[-1] if history else None
-    prev_gold = prev.get("liquid_gold") if prev else None
-    gold_delta = (liquid_gold - int(prev_gold)) if isinstance(prev_gold, (int, float)) else None
+    prev_gold = _to_finite_int(prev.get("liquid_gold")) if prev else None
+    gold_delta = (liquid_gold - prev_gold) if prev_gold is not None else None
     char_deltas = {}
-    prev_chars = prev.get("characters", {}) if prev else {}
+    raw_prev_chars = prev.get("characters") if prev else None
+    prev_chars = raw_prev_chars if isinstance(raw_prev_chars, dict) else {}
     for ch in characters:
         pc = prev_chars.get(ch["name"])
-        char_deltas[ch["name"]] = (ch["money"] - pc["money"]) if pc else None
+        prev_money = _to_finite_int(pc.get("money")) if isinstance(pc, dict) else None
+        char_deltas[ch["name"]] = (ch["money"] - prev_money) if prev_money is not None else None
 
     snapshot = {
         "date": today,
@@ -582,9 +681,7 @@ def update_history(history_path: Path, characters: list[dict], liquid_gold: int)
         },
     }
 
-    if prev and prev.get("date") == today and prev.get("liquid_gold") == liquid_gold:
-        history[-1] = snapshot
-    else:
-        history.append(snapshot)
+    history.append(snapshot)
+    history = history[-500:]
     atomic_write_text(history_path, json.dumps(history, indent=2))
     return gold_delta, char_deltas, len(history)

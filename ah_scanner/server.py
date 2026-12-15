@@ -35,11 +35,24 @@ def _load_ah_cache(cache_path: Path, house_key: int) -> dict | None:
         return None
     try:
         data = json.loads(cache_path.read_text(encoding="utf-8"))
-        if isinstance(data, dict) and int(data.get("house_key", -1)) == house_key:
-            return data
+        if not isinstance(data, dict) or int(data.get("house_key", -1)) != house_key:
+            return None
+        recipes = data.get("recipes")
+        house_meta = data.get("house_meta")
+        consumes = data.get("consumes")
+        consumes_key = data.get("consumes_key")
+        if (
+            not isinstance(recipes, list)
+            or not all(isinstance(r, dict) for r in recipes)
+            or not isinstance(house_meta, dict)
+            or not isinstance(consumes, list)
+            or not all(isinstance(c, dict) for c in consumes)
+            or not isinstance(consumes_key, list)
+        ):
+            return None
+        return data
     except Exception:
         return None
-    return None
 
 
 def _save_ah_cache(
@@ -49,11 +62,13 @@ def _save_ah_cache(
     house_meta: dict,
     recipes: list[dict],
     consumes: list[dict],
+    consumes_complete: bool = True,
 ) -> None:
     payload = {
         "house_key": house_key,
         "last_snapshot": house_meta.get("last_snapshot"),
         "consumes_key": list(consumes_key),
+        "consumes_complete": consumes_complete,
         "house_meta": house_meta,
         "recipes": recipes,
         "consumes": consumes,
@@ -63,25 +78,41 @@ def _save_ah_cache(
 
 def _fetch_ah_data(house_key: int, consumes_cfg: list[str], cache_path: Path) -> tuple[list[dict], dict, list[dict], bool]:
     cached = _load_ah_cache(cache_path, house_key)
-    if cached and cached.get("consumes_key") == consumes_cfg and cached.get("last_snapshot"):
+    if (
+        cached
+        and cached.get("consumes_complete", True)
+        and cached.get("consumes_key") == consumes_cfg
+        and cached.get("last_snapshot")
+    ):
         try:
             houses = fetch_houses()
             match = next((h for h in houses if int(h.get("house_key", -1)) == house_key), None)
             if match and match.get("last_snapshot") == cached["last_snapshot"]:
                 print(f"AH snapshot unchanged ({cached['last_snapshot']}); using cached market data.", flush=True)
-                return cached.get("recipes", []), cached.get("house_meta", {}), cached.get("consumes", []), False
+                return cached["recipes"], cached["house_meta"], cached["consumes"], False
         except Exception as exc:
             print(f"[warn] Snapshot check failed ({exc}); fetching live AH data.", flush=True)
 
     try:
         recipes, house_meta = fetch_all_crafting(house_key)
-        consumes = fetch_raid_consumes(house_key, consumes_cfg)
-        _save_ah_cache(cache_path, house_key, consumes_cfg, house_meta, recipes, consumes)
+        consume_errors: list[str] = []
+        consumes = fetch_raid_consumes(house_key, consumes_cfg, errors=consume_errors)
+        _save_ah_cache(
+            cache_path,
+            house_key,
+            consumes_cfg,
+            house_meta,
+            recipes,
+            consumes,
+            consumes_complete=len(consume_errors) == 0,
+        )
         return recipes, house_meta, consumes, False
     except Exception as exc:
         if cached:
             print(f"[warn] AH API unavailable ({exc}); reusing cached snapshot {cached.get('last_snapshot')}.", flush=True)
-            return cached.get("recipes", []), cached.get("house_meta", {}), cached.get("consumes", []), True
+            wanted = {n.lower() for n in consumes_cfg}
+            filtered_consumes = [c for c in cached["consumes"] if str(c.get("name", "")).lower() in wanted]
+            return cached["recipes"], cached["house_meta"], filtered_consumes, True
         raise
 
 

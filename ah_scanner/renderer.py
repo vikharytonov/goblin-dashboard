@@ -6,7 +6,8 @@ from pathlib import Path
 
 from ah_scanner.config import WEB_DIR, atomic_write_text
 
-TEMPLATE_FILES = ("template.html", "styles.css", "app.js")
+JS_FILES = ("app.js", "overview.js", "views.js", "setup.js")
+TEMPLATE_FILES = ("template.html", "styles.css", *JS_FILES)
 
 
 def encode_report_json(payload: dict) -> str:
@@ -21,7 +22,7 @@ def encode_report_json(payload: dict) -> str:
 def build_html(safe_json: str, web_dir: Path = WEB_DIR) -> str:
     template = (web_dir / "template.html").read_text(encoding="utf-8")
     styles = (web_dir / "styles.css").read_text(encoding="utf-8")
-    app_js = (web_dir / "app.js").read_text(encoding="utf-8")
+    app_js = "\n".join((web_dir / name).read_text(encoding="utf-8") for name in JS_FILES)
     return (
         template
         .replace("/*__INLINE_STYLES__*/", styles)
