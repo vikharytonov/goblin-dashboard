@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Goblin Dashboard · Forever AH</title>
+  <script>
+    const whTooltips = { colorLinks: true, iconizeLinks: true, renameLinks: false };
+  </script>
+  <script src="https://wow.zamimg.com/js/tooltips.js" defer></script>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <script>
+    tailwind.config = {
+      darkMode: 'class',
+      theme: {
+        extend: {
+          colors: {
+            border: 'hsl(var(--border))',
+            input: 'hsl(var(--input))',
+            ring: 'hsl(var(--ring))',
+            background: 'hsl(var(--background))',
+            foreground: 'hsl(var(--foreground))',
+            primary: { DEFAULT: 'hsl(var(--primary))', foreground: 'hsl(var(--primary-foreground))' },
+            secondary: { DEFAULT: 'hsl(var(--secondary))', foreground: 'hsl(var(--secondary-foreground))' },
+            destructive: { DEFAULT: 'hsl(var(--destructive))', foreground: 'hsl(var(--destructive-foreground))' },
+            muted: { DEFAULT: 'hsl(var(--muted))', foreground: 'hsl(var(--muted-foreground))' },
+            accent: { DEFAULT: 'hsl(var(--accent))', foreground: 'hsl(var(--accent-foreground))' },
+            card: { DEFAULT: 'hsl(var(--card))', foreground: 'hsl(var(--card-foreground))' },
+          },
+          borderColor: {
+            DEFAULT: 'hsl(var(--border))',
+          },
+          borderRadius: {
+            lg: 'var(--radius)',
+            md: 'calc(var(--radius) - 2px)',
+            sm: 'calc(var(--radius) - 4px)',
+          },
+          fontFamily: {
+            sans: ['Inter', 'ui-sans-serif', 'system-ui', '-apple-system', 'sans-serif'],
+            mono: ['JetBrains Mono', 'ui-monospace', 'SFMono-Regular', 'monospace'],
+          },
+        },
+      },
+    };
+  </script>
+  <style type="text/tailwindcss">
+    @layer base {
+      *, ::before, ::after {
+        border-color: hsl(var(--border));
+      }
+    }
+  </style>
+  <style>
+/*__INLINE_STYLES__*/
+  </style>
+</head>
+<body class="min-h-screen antialiased bg-background text-foreground">
+  <div class="min-h-screen flex">
+    <!-- Mobile Sidebar Backdrop -->
+    <div id="sidebar-backdrop" class="hidden fixed inset-0 z-30 bg-black/60 backdrop-blur-xs lg:hidden" aria-hidden="true"></div>
+
+    <!-- Left Sidebar (App Shell) -->
+    <aside id="app-sidebar" aria-label="Sidebar" class="fixed inset-y-0 left-0 z-40 w-64 -translate-x-full lg:translate-x-0 lg:sticky lg:top-0 lg:h-screen shrink-0 border-r bg-card/60 backdrop-blur-md flex flex-col transition-transform duration-200 ease-out">
+      <!-- Brand + Realm Context -->
+      <div class="p-4 border-b space-y-3">
+        <div class="flex items-center justify-between gap-2">
+          <div class="min-w-0">
+            <div class="text-sm font-semibold tracking-tight truncate">Goblin Dashboard</div>
+            <div class="text-[11px] text-muted-foreground truncate">Forever AH</div>
+          </div>
+          <button id="sidebar-close-btn" type="button" aria-label="Close navigation" class="lg:hidden inline-flex h-7 w-7 items-center justify-center rounded-md text-muted-foreground hover:bg-accent hover:text-foreground">
+            <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+          </button>
+        </div>
+
+        <div class="flex flex-wrap items-center gap-1.5">
+          <span id="realm-badge" class="inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-semibold bg-red-500/15 text-red-400 border-red-500/30"></span>
+          <span id="house-badge" class="inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-mono text-muted-foreground"></span>
+        </div>
+      </div>
+
+      <!-- Primary Navigation -->
+      <nav aria-label="Dashboard sections" class="flex-1 overflow-y-auto p-3 space-y-1">
+        <div class="px-2.5 pb-1.5 text-[11px] font-medium uppercase tracking-wider text-muted-foreground/70">Workspace</div>
+        <button type="button" data-tab="all" aria-current="page" class="nav-btn flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-sm font-medium bg-accent text-accent-foreground transition-colors">
+          <span class="flex items-center gap-2.5 min-w-0">
+            <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/></svg>
+            <span class="truncate">Overview</span>
+          </span>
+        </button>
+
+        <button type="button" data-tab="shopping" class="nav-btn flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-sm font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground transition-colors">
+          <span class="flex items-center gap-2.5 min-w-0">
+            <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8" cy="21" r="1"/><circle cx="19" cy="21" r="1"/><path d="M2.05 2.05h2l2.66 12.42a2 2 0 0 0 2 1.58h9.78a2 2 0 0 0 1.95-1.57l1.65-7.43H5.12"/></svg>
+            <span class="truncate">Shopping List</span>
+          </span>
+          <span id="nav-count-shopping" class="rounded-full bg-muted px-2 py-0.5 text-[11px] font-mono tabular-nums text-muted-foreground">0</span>
+        </button>
+
+        <button type="button" data-tab="crafting" class="nav-btn flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-sm font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground transition-colors">
+          <span class="flex items-center gap-2.5 min-w-0">
+            <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m14.7 6.3-1 1a2 2 0 0 0 0 2.8l1.6 1.6a2 2 0 0 0 2.8 0l1-1"/><path d="M10.7 10.3 4.3 16.7a2.12 2.12 0 1 0 3 3l6.4-6.4"/><path d="m14.5 6.5 3 3"/><path d="M19 3 21 5"/></svg>
+            <span class="truncate">Craft &amp; Sell</span>
+          </span>
+          <span id="nav-count-crafting" class="rounded-full bg-muted px-2 py-0.5 text-[11px] font-mono tabular-nums text-muted-foreground">0</span>
+        </button>
+
+        <button type="button" data-tab="consumes" class="nav-btn flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-sm font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground transition-colors">
+          <span class="flex items-center gap-2.5 min-w-0">
+            <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2v7.31"/><path d="M14 9.3V1.99"/><path d="M8.5 2h7"/><path d="M14 9.3a6.5 6.5 0 1 1-4 0"/><path d="M5.52 16h12.96"/></svg>
+            <span class="truncate">Raid Consumes</span>
+          </span>
+          <span id="nav-count-consumes" class="rounded-full bg-muted px-2 py-0.5 text-[11px] font-mono tabular-nums text-muted-foreground">0</span>
+        </button>
+
+        <button type="button" data-tab="characters" class="nav-btn flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-2 text-sm font-medium text-muted-foreground hover:bg-accent/60 hover:text-foreground transition-colors">
+          <span class="flex items-center gap-2.5 min-w-0">
+            <svg class="h-4 w-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg>
+            <span class="truncate">Characters</span>
+          </span>
+          <span id="nav-count-characters" class="rounded-full bg-muted px-2 py-0.5 text-[11px] font-mono tabular-nums text-muted-foreground">0</span>
+        </button>
+      </nav>
+
+      <!-- Sidebar Footer Utilities -->
+      <div class="p-3 border-t space-y-1">
+        <button id="setup-btn" type="button" class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40 disabled:pointer-events-none transition-colors">
+          <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+          <span>Setup Wizard</span>
+        </button>
+        <button id="reset-checks-btn" type="button" class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors">
+          <svg class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg>
+          <span>Reset Checks</span>
+        </button>
+        <button id="theme-toggle" type="button" class="flex w-full items-center gap-2.5 rounded-md px-2.5 py-1.5 text-xs font-medium text-muted-foreground hover:bg-accent hover:text-foreground transition-colors">
+          <svg id="sun-icon" class="h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2m0 16v2M4.93 4.93l1.41 1.41m11.32 11.32 1.41 1.41M2 12h2m16 0h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/></svg>
+          <svg id="moon-icon" class="hidden h-3.5 w-3.5 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>
+          <span id="theme-label">Switch to Light Mode</span>
+        </button>
+      </div>
+    </aside>
+
+    <!-- Main App Canvas -->
+    <div class="flex-1 flex flex-col min-w-0">
+      <!-- Slim Sticky Top Bar -->
+      <header class="sticky top-0 z-20 border-b bg-background/85 backdrop-blur-md">
+        <div class="flex h-14 items-center justify-between gap-4 px-4 sm:px-6 lg:px-8">
+          <div class="flex items-center gap-3 min-w-0">
+            <button id="sidebar-open-btn" type="button" aria-label="Open navigation" aria-controls="app-sidebar" aria-expanded="false" class="lg:hidden inline-flex h-8 w-8 items-center justify-center rounded-md border bg-background text-muted-foreground hover:bg-accent hover:text-foreground">
+              <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="4" x2="20" y1="12" y2="12"/><line x1="4" x2="20" y1="6" y2="6"/><line x1="4" x2="20" y1="18" y2="18"/></svg>
+            </button>
+            <div class="flex items-baseline gap-3 min-w-0">
+              <h1 id="view-title" class="text-base font-semibold tracking-tight truncate">Overview</h1>
+              <p id="meta-line" class="hidden md:block text-xs text-muted-foreground truncate"></p>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-3 shrink-0">
+            <p id="last-scan-line" class="hidden sm:block text-xs text-muted-foreground font-mono"></p>
+            <button id="rescan-btn" type="button" class="inline-flex items-center justify-center gap-2 rounded-md bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground shadow-xs hover:bg-primary/90 disabled:opacity-50 disabled:pointer-events-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors">
+              <svg id="rescan-icon" class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/></svg>
+              <span id="rescan-label">Re-Scan AH</span>
+            </button>
+          </div>
+        </div>
+      </header>
+
+      <!-- Workspace Body -->
+      <main class="flex-1 w-full max-w-[1400px] mx-auto px-4 py-6 sm:px-6 lg:px-8 space-y-6">
+        <!-- Scan Status Banner -->
+        <div id="scan-banner" role="status" aria-live="polite" class="hidden rounded-md border px-4 py-3 text-xs flex items-center justify-between gap-2"></div>
+
+        <!-- KPI Strip (Overview) -->
+        <section id="kpi-grid" class="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" aria-label="Summary metrics"></section>
+
+        <!-- Workspace Panels -->
+        <div class="space-y-6">
+          <!-- SHOPPING LIST -->
+          <section data-section="shopping" class="rounded-lg border bg-card text-card-foreground shadow-xs overflow-hidden">
+            <div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between px-6 py-4">
+              <div class="space-y-0.5">
+                <h2 class="text-base font-semibold leading-none tracking-tight">Shopping List</h2>
+                <p class="text-xs text-muted-foreground">Buy up to the Max Buy ceiling. Skip the craft if a material spikes above ceiling.</p>
+              </div>
+              <div class="flex items-center gap-2">
+                <select id="source-filter" aria-label="Filter by source" class="h-8 rounded-md border bg-background px-2.5 text-xs font-medium focus:outline-none focus:ring-2 focus:ring-ring">
+                  <option value="all">All Sources</option>
+                  <option value="AH">AH Only</option>
+                  <option value="Farmed">Farmed Only</option>
+                  <option value="Vendor">NPC Vendor Only</option>
+                </select>
+                <button id="copy-list-btn" type="button" class="inline-flex h-8 items-center justify-center gap-1.5 rounded-md border bg-secondary px-3 text-xs font-medium text-secondary-foreground shadow-xs hover:bg-secondary/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors shrink-0">
+                  <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect width="14" height="14" x="8" y="8" rx="2" ry="2"/><path d="M4 16c-1.1 0-2-.9-2-2V4c0-1.1.9-2 2-2h10c1.1 0 2 .9 2 2"/></svg>
+                  <span id="copy-list-label">Copy List</span>
+                </button>
+              </div>
+            </div>
+            <div id="vendor-tip" class="px-6 pb-4 hidden"></div>
+            <div class="relative w-full overflow-x-auto">
+              <table class="w-full caption-bottom text-sm">
+                <thead>
+                  <tr class="border-y bg-muted/40 text-xs text-muted-foreground">
+                    <th class="h-10 w-10 px-4 text-left font-medium"></th>
+                    <th class="h-10 px-4 text-left font-medium">Material</th>
+                    <th class="h-10 px-4 text-right font-medium">Qty</th>
+                    <th class="h-10 px-4 text-left font-medium"><span tabindex="0" class="underline decoration-dotted underline-offset-4" data-tooltip="Toggle AH materials to Farmed if you already own/farm them. Updates cash spend, profit, and Copy List live.">Source</span></th>
+                    <th class="h-10 px-4 text-right font-medium">Current Price</th>
+                    <th class="h-10 px-4 text-right font-medium"><span tabindex="0" class="underline decoration-dotted underline-offset-4" data-tooltip="Price ceiling where buying this mat still preserves at least 50% of your craft profit. Skip the craft if AH exceeds this.">Max Buy</span></th>
+                    <th class="h-10 px-4 text-right font-medium">Est. Spend</th>
+                    <th class="h-10 px-4 text-left font-medium">Used For</th>
+                  </tr>
+                </thead>
+                <tbody id="shopping-tbody" class="divide-y"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- CRAFT & SELL -->
+          <section data-section="crafting" class="rounded-lg border bg-card text-card-foreground shadow-xs overflow-hidden">
+            <div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between px-6 py-4">
+              <div class="space-y-0.5">
+                <h2 class="text-base font-semibold leading-none tracking-tight">Craft &amp; Sell Plan</h2>
+                <p class="text-xs text-muted-foreground">Matched to learned recipes. Post once daily (24h) and never undercut below Break-Even.</p>
+              </div>
+              <span tabindex="0" data-tooltip="Each batch is capped below 5% of realm daily sales so your auctions move reliably without triggering cancel-scan wars." class="inline-flex items-center rounded-md border px-2.5 py-1 text-xs font-medium text-muted-foreground">
+                All batches &lt; 5% of daily volume
+              </span>
+            </div>
+            <div class="relative w-full overflow-x-auto">
+              <table class="w-full caption-bottom text-sm">
+                <thead>
+                  <tr class="border-y bg-muted/40 text-xs text-muted-foreground">
+                    <th class="h-10 w-10 px-4 text-left font-medium"></th>
+                    <th class="h-10 px-4 text-left font-medium">Character</th>
+                    <th class="h-10 px-4 text-left font-medium">Craft</th>
+                    <th class="h-10 px-4 text-right font-medium">Make</th>
+                    <th class="h-10 px-4 text-left font-medium">Post Stacks</th>
+                    <th class="h-10 px-4 text-right font-medium">Target Sell</th>
+                    <th class="h-10 px-4 text-right font-medium"><span tabindex="0" class="underline decoration-dotted underline-offset-4" data-tooltip="Minimum unit sell price to cover material cost + 5% AH cut (0% profit). Never undercut below this floor.">Break-Even</span></th>
+                    <th class="h-10 px-4 text-right font-medium">Net Profit</th>
+                    <th class="h-10 px-4 text-right font-medium">Demand</th>
+                  </tr>
+                </thead>
+                <tbody id="crafting-tbody" class="divide-y"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- RAID CONSUMES -->
+          <section data-section="consumes" class="rounded-lg border bg-card text-card-foreground shadow-xs overflow-hidden">
+            <div class="px-6 py-4 space-y-0.5">
+              <h2 class="text-base font-semibold leading-none tracking-tight">Raid Consumes Watchlist</h2>
+              <p class="text-xs text-muted-foreground">Live buy/wait signals comparing current min buyout against 14-day market value and trend.</p>
+            </div>
+            <div class="relative w-full overflow-x-auto">
+              <table class="w-full caption-bottom text-sm">
+                <thead>
+                  <tr class="border-y bg-muted/40 text-xs text-muted-foreground">
+                    <th class="h-10 px-4 text-left font-medium">Consumable</th>
+                    <th class="h-10 px-4 text-right font-medium">Current Min</th>
+                    <th class="h-10 px-4 text-right font-medium">Market Value</th>
+                    <th class="h-10 px-4 text-right font-medium"><span tabindex="0" class="underline decoration-dotted underline-offset-4" data-tooltip="14-day price direction. Green (negative) = prices falling / cheaper to buy; Red (positive) = prices rising.">14d Trend</span></th>
+                    <th class="h-10 px-4 text-right font-medium">Sold / Day</th>
+                    <th class="h-10 px-4 text-left font-medium">Signal</th>
+                  </tr>
+                </thead>
+                <tbody id="consumes-tbody" class="divide-y"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- CHARACTER PROGRESS & UNLOCKS (2-column bento on xl) -->
+          <section data-section="characters" class="grid gap-6 xl:grid-cols-12">
+            <div class="xl:col-span-7 rounded-lg border bg-card text-card-foreground shadow-xs p-6 space-y-4">
+              <div class="space-y-0.5">
+                <h2 class="text-base font-semibold leading-none tracking-tight">Characters &amp; Professions</h2>
+                <p class="text-xs text-muted-foreground">Synced from local <span class="font-mono">Syndicator.lua</span> and <span class="font-mono">ForeverArtisan_*.lua</span>.</p>
+              </div>
+              <div id="chars-grid" class="grid gap-4 sm:grid-cols-2"></div>
+            </div>
+
+            <div class="xl:col-span-5 rounded-lg border bg-card text-card-foreground shadow-xs p-6 space-y-4">
+              <div class="space-y-0.5">
+                <h2 class="text-base font-semibold leading-none tracking-tight">Gold Unlock Milestones</h2>
+                <p class="text-xs text-muted-foreground">Next passive gold jumps across your roster.</p>
+              </div>
+              <div id="milestones-grid" class="space-y-3"></div>
+            </div>
+          </section>
+        </div>
+
+        <footer class="border-t pt-4 text-xs text-muted-foreground flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+          <span>Generated by <span class="font-mono">Goblin Dashboard</span> · 5% AH cut factored into all net profits</span>
+          <span id="history-footer" class="font-mono"></span>
+        </footer>
+      </main>
+    </div>
+  </div>
+
+  <!-- Floating shadcn Tooltip Portal -->
+  <div id="shadcn-tooltip" role="tooltip" class="rounded-md border bg-popover bg-card px-3 py-2 text-xs text-card-foreground shadow-md leading-relaxed"></div>
+
+  <!-- shadcn 4-Step Setup Wizard Dialog -->
+  <div id="setup-modal" role="dialog" aria-modal="true" aria-labelledby="setup-title" class="hidden fixed inset-0 z-40 flex items-center justify-center bg-black/70 p-4 backdrop-blur-xs">
+    <div class="w-full max-w-xl rounded-lg border bg-card text-card-foreground shadow-lg overflow-hidden">
+      <div class="flex items-center justify-between border-b px-6 py-4">
+        <div>
+          <h2 id="setup-title" class="text-lg font-semibold leading-none tracking-tight">Goblin Dashboard Setup</h2>
+          <p id="setup-step-sub" class="text-xs text-muted-foreground mt-1">Step 1 of 4 — WoW Account Folder</p>
+        </div>
+        <button id="setup-close" type="button" aria-label="Close setup" class="rounded-md p-1.5 text-muted-foreground hover:bg-accent hover:text-accent-foreground">
+          <svg class="h-4 w-4" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6 6 18M6 6l12 12"/></svg>
+        </button>
+      </div>
+
+      <!-- Stepper Indicator -->
+      <div class="grid grid-cols-4 border-b bg-muted/30 text-[11px] font-medium">
+        <button type="button" data-goto-step="1" class="step-pill py-2.5 px-2 text-center border-b-2 transition-colors">1. Folder</button>
+        <button type="button" data-goto-step="2" class="step-pill py-2.5 px-2 text-center border-b-2 transition-colors">2. AH</button>
+        <button type="button" data-goto-step="3" class="step-pill py-2.5 px-2 text-center border-b-2 transition-colors">3. Budget</button>
+        <button type="button" data-goto-step="4" class="step-pill py-2.5 px-2 text-center border-b-2 transition-colors">4. Watchlist</button>
+      </div>
+
+      <form id="setup-form" class="p-6 space-y-4">
+        <div id="setup-error" class="hidden rounded-md border border-red-500/30 bg-red-500/10 px-3 py-2 text-xs text-red-300"></div>
+
+        <!-- STEP 1: WoW Account Folder -->
+        <div data-step="1" class="space-y-3">
+          <div class="flex items-center gap-1.5">
+            <label for="cfg-wow-dir" class="text-xs font-semibold">Account Folder</label>
+            <button type="button" tabindex="0" aria-label="Account folder info" data-tooltip="Point to World of Warcraft/_forever_/WTF/Account/<your_id> (the folder containing SavedVariables). Reads gold, levels, and learned recipes from Syndicator & ForeverArtisan. Optional: leave blank for AH-only scans." class="inline-flex items-center justify-center rounded-full text-muted-foreground/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+          </div>
+          <div class="flex gap-2">
+            <input id="cfg-wow-dir" type="text" placeholder=".../World of Warcraft/_forever_/WTF/Account/12345#1" class="flex-1 h-9 rounded-md border bg-background px-3 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-ring" />
+            <button id="find-folder-btn" type="button" class="inline-flex items-center gap-1.5 rounded-md border bg-secondary px-3 h-9 text-xs font-medium text-secondary-foreground hover:bg-secondary/80 shrink-0">
+              <svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>
+              <span>Find Folder</span>
+            </button>
+          </div>
+          <div id="detected-list" class="space-y-1.5"></div>
+          <p id="folder-status" class="text-xs text-muted-foreground"></p>
+        </div>
+
+        <!-- STEP 2: Auction House -->
+        <div data-step="2" class="hidden space-y-3">
+          <div class="rounded-md border border-sky-500/30 bg-sky-500/10 px-3.5 py-2.5 text-xs text-sky-300 space-y-1">
+            <p class="font-semibold">How to pick the right Auction House</p>
+            <p class="text-sky-200/90">Filter by your region, then pick your faction house. If multiple PvE/PvP houses share a name, compare 1 common item (e.g., Solid Stone or Silk Cloth) in-game against <span class="font-mono">forever-ah.com</span> — EU PvE Horde is <span class="font-mono">id:114 (key:22)</span>.</p>
+          </div>
+
+          <div class="flex items-center gap-1.5">
+            <span class="text-xs font-semibold">Region</span>
+            <button type="button" tabindex="0" aria-label="Region info" data-tooltip="Filters the Auction House dropdown below to your game region." class="inline-flex items-center justify-center rounded-full text-muted-foreground/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+            <div id="region-pills" class="flex gap-1.5 ml-2">
+              <button type="button" data-region="eu" class="region-pill rounded-md border px-2.5 py-1 text-xs font-medium">EU</button>
+              <button type="button" data-region="us" class="region-pill rounded-md border px-2.5 py-1 text-xs font-medium">US</button>
+              <button type="button" data-region="kr" class="region-pill rounded-md border px-2.5 py-1 text-xs font-medium">KR</button>
+              <button type="button" data-region="tw" class="region-pill rounded-md border px-2.5 py-1 text-xs font-medium">TW</button>
+            </div>
+          </div>
+
+          <div class="grid gap-3 sm:grid-cols-2">
+            <div class="space-y-1.5">
+              <div class="flex items-center gap-1.5">
+                <label for="cfg-house" class="text-xs font-semibold">Auction House</label>
+                <button type="button" tabindex="0" aria-label="Auction house info" data-tooltip="Exact forever-ah.com house_key to pull hourly snapshots from." class="inline-flex items-center justify-center rounded-full text-muted-foreground/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+              </div>
+              <select id="cfg-house" class="w-full h-9 rounded-md border bg-background px-3 text-xs focus:outline-none focus:ring-2 focus:ring-ring"></select>
+            </div>
+            <div class="space-y-1.5">
+              <div class="flex items-center gap-1.5">
+                <label for="cfg-realm-label" class="text-xs font-semibold">Label</label>
+                <button type="button" tabindex="0" aria-label="Display label info" data-tooltip="Short badge shown in the report header (e.g., EU PvE Horde or US PvP Alliance)." class="inline-flex items-center justify-center rounded-full text-muted-foreground/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+              </div>
+              <input id="cfg-realm-label" type="text" placeholder="EU PvE Horde" class="w-full h-9 rounded-md border bg-background px-3 text-xs focus:outline-none focus:ring-2 focus:ring-ring" />
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 3: Budget Rules -->
+        <div data-step="3" class="hidden space-y-3">
+          <div class="flex items-center justify-between">
+            <span class="text-xs text-muted-foreground">Safe starter defaults keep daily spend steady and easy to flip.</span>
+            <button id="starter-defaults-btn" type="button" class="text-xs underline underline-offset-4 text-muted-foreground hover:text-foreground">Reset starter defaults</button>
+          </div>
+
+          <div class="space-y-3">
+            <div class="rounded-md border bg-background p-3 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5">
+                  <label for="cfg-budget" class="text-xs font-semibold">Budget Cap (%)</label>
+                  <button type="button" tabindex="0" aria-label="Budget cap info" data-tooltip="Maximum share of your total liquid gold spent on one daily crafting batch. 20–30% keeps most gold liquid for repairs and raid consumes." class="inline-flex items-center justify-center rounded-full text-muted-foreground/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+                </div>
+                <input id="cfg-budget" type="number" min="5" max="80" step="5" class="w-20 h-8 rounded-md border bg-card px-2.5 text-xs font-mono text-right focus:outline-none focus:ring-2 focus:ring-ring" />
+              </div>
+              <p class="text-[11px] text-muted-foreground">Limits how much liquid gold you risk per day (starter: <strong>25%</strong>).</p>
+            </div>
+
+            <div class="rounded-md border bg-background p-3 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5">
+                  <label for="cfg-min-sold" class="text-xs font-semibold">Min Daily Sales</label>
+                  <button type="button" tabindex="0" aria-label="Min daily sales info" data-tooltip="Ignores slow-moving crafts below this realm daily volume. Higher = faster sales, fewer expired auctions." class="inline-flex items-center justify-center rounded-full text-muted-foreground/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+                </div>
+                <input id="cfg-min-sold" type="number" min="10" max="5000" step="10" class="w-20 h-8 rounded-md border bg-card px-2.5 text-xs font-mono text-right focus:outline-none focus:ring-2 focus:ring-ring" />
+              </div>
+              <p class="text-[11px] text-muted-foreground">Skips slow items so auctions sell within 24h (starter: <strong>100/day</strong>).</p>
+            </div>
+
+            <div class="rounded-md border bg-background p-3 space-y-1">
+              <div class="flex items-center justify-between gap-2">
+                <div class="flex items-center gap-1.5">
+                  <label for="cfg-max-crafts" class="text-xs font-semibold">Max Crafts</label>
+                  <button type="button" tabindex="0" aria-label="Max crafts info" data-tooltip="Caps how many distinct recipes appear in your daily routine so crafting + posting stays under 10–15 minutes." class="inline-flex items-center justify-center rounded-full text-muted-foreground/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+                </div>
+                <input id="cfg-max-crafts" type="number" min="1" max="20" step="1" class="w-20 h-8 rounded-md border bg-card px-2.5 text-xs font-mono text-right focus:outline-none focus:ring-2 focus:ring-ring" />
+              </div>
+              <p class="text-[11px] text-muted-foreground">Keeps your daily crafting &amp; posting routine short (starter: <strong>6 crafts</strong>).</p>
+            </div>
+          </div>
+        </div>
+
+        <!-- STEP 4: Raid Watchlist -->
+        <div data-step="4" class="hidden space-y-3">
+          <div class="space-y-1.5">
+            <div class="flex items-center gap-1.5">
+              <span class="text-xs font-semibold">Role Preset</span>
+              <button type="button" tabindex="0" aria-label="Role preset info" data-tooltip="Pre-fills common raid consumables for your role. You can edit or clear the list below anytime." class="inline-flex items-center justify-center rounded-full text-muted-foreground/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+            </div>
+            <div id="role-pills" class="flex flex-wrap gap-1.5"></div>
+          </div>
+
+          <div id="role-advice" class="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-300"></div>
+
+          <div class="space-y-1.5">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-1.5">
+                <label for="cfg-consumes" class="text-xs font-semibold">Watchlist Items</label>
+                <button type="button" tabindex="0" aria-label="Watchlist items info" data-tooltip="One exact item name per line. The scanner tracks current min vs 14d Market Value and flags BUY DIP / BUY NOW windows. Leave empty to skip." class="inline-flex items-center justify-center rounded-full text-muted-foreground/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring transition-colors"><svg class="h-3.5 w-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg></button>
+              </div>
+              <button id="clear-watchlist-btn" type="button" class="text-[11px] text-muted-foreground hover:text-foreground underline underline-offset-4">Clear list</button>
+            </div>
+            <textarea id="cfg-consumes" rows="5" placeholder="One item name per line (optional)" class="w-full rounded-md border bg-background p-2.5 text-xs font-mono focus:outline-none focus:ring-2 focus:ring-ring"></textarea>
+          </div>
+        </div>
+
+        <!-- Footer Navigation -->
+        <div class="flex items-center justify-between border-t pt-4">
+          <button id="setup-back" type="button" class="rounded-md border bg-background px-3 py-2 text-xs font-medium hover:bg-accent disabled:opacity-40 disabled:pointer-events-none">Back</button>
+          <div class="flex items-center gap-2">
+            <button id="setup-next" type="button" class="rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90">Next</button>
+            <button id="setup-save" type="submit" class="hidden rounded-md bg-primary px-4 py-2 text-xs font-medium text-primary-foreground hover:bg-primary/90">Save &amp; Re-Scan</button>
+          </div>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <script>
+    window.__REPORT_DATA__ = /*__REPORT_DATA__*/{};
+  </script>
+  <script>
+/*__INLINE_APP_JS__*/
+  </script>
+</body>
+</html>

@@ -1,0 +1,10 @@
+# Local user config, character gold/progress history, and generated report (NEVER commit)
+config.json
+history.json
+report.html
+
+# Python & OS artifacts
+__pycache__/
+*.py[cod]
+.DS_Store
+Thumbs.db
