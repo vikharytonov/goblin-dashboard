@@ -1,4 +1,7 @@
 import json
+import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -630,6 +633,147 @@ class TestTemplateMediumFixes(unittest.TestCase):
         self.assertEqual(crafts, [])
         self.assertEqual(shopping, [])
         self.assertEqual(totals["total_profit"], 0)
+
+    def test_auctionator_export_ui_and_formatter(self) -> None:
+        html = renderer.build_html("{}")
+        self.assertIn('id="export-auctionator-btn"', html)
+        self.assertIn('id="export-auctionator-label"', html)
+        self.assertIn("function buildAuctionatorExport(", html)
+
+        views_js = (ROOT / "web" / "views.js").read_text(encoding="utf-8")
+        match = re.search(r"function buildAuctionatorExport\([\s\S]*?\n\}", views_js)
+        self.assertIsNotNone(match, "buildAuctionatorExport function not found in web/views.js")
+
+        if not shutil.which("node"):
+            return
+
+        node_script = (
+            match.group(0)
+            + """
+const items = [
+  { name: 'Dreamfoil', source: 'AH', qty: 20 },
+  { name: 'Crystal Vial', source: 'Vendor', qty: 10 },
+  { name: 'Mountain Silversage', source: 'AH', qty: 15 },
+  { name: 'Thorium Bar', source: 'AH', qty: 40 },
+  { name: 'Dreamfoil', source: 'AH', qty: 5 },
+  { name: '  Weird^";Name\\n  ', source: 'AH', qty: 3 },
+];
+const farmed = { 'Mountain Silversage': true };
+const out = {
+  standard: buildAuctionatorExport(items, farmed),
+  noQty: buildAuctionatorExport([{ name: 'Copper Bar', source: 'AH' }], null),
+  infiniteQty: buildAuctionatorExport([{ name: 'Copper Bar', source: 'AH', qty: Infinity }], {}),
+  customList: buildAuctionatorExport([{ name: 'Copper Bar', source: 'AH', qty: 12 }], {}, '  Raid^"List  '),
+  blankList: buildAuctionatorExport([{ name: 'Copper Bar', source: 'AH', qty: 7 }], {}, '   '),
+  allExcluded: buildAuctionatorExport(
+    [{ name: 'Crystal Vial', source: 'Vendor', qty: 5 }, { name: 'Dreamfoil', source: 'AH', qty: 10 }],
+    { Dreamfoil: true }
+  ),
+  empty: buildAuctionatorExport([], {}),
+};
+process.stdout.write(JSON.stringify(out));
+"""
+        )
+        proc = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, check=True)
+        result = json.loads(proc.stdout)
+        self.assertEqual(
+            result["standard"],
+            'Goblin Shopping^"Dreamfoil";;0;0;0;0;0;0;0;0;;#;;25^"Thorium Bar";;0;0;0;0;0;0;0;0;;#;;40^"WeirdName";;0;0;0;0;0;0;0;0;;#;;3',
+        )
+        self.assertEqual(result["noQty"], 'Goblin Shopping^"Copper Bar"')
+        self.assertEqual(result["infiniteQty"], 'Goblin Shopping^"Copper Bar"')
+        self.assertEqual(result["customList"], 'RaidList^"Copper Bar";;0;0;0;0;0;0;0;0;;#;;12')
+        self.assertEqual(result["blankList"], 'Goblin Shopping^"Copper Bar";;0;0;0;0;0;0;0;0;;#;;7')
+        self.assertEqual(result["allExcluded"], "")
+        self.assertEqual(result["empty"], "")
+
+    def test_three_level_subcraft_resolves_to_ore_without_mixing_bars(self) -> None:
+        characters = [
+            {
+                "name": "Neru Ironhoof",
+                "learned": {"Engineering": {"advanced target dummy", "bronze framework", "bronze tube"}},
+                "professions": [],
+            },
+        ]
+        recipes = [
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Advanced Target Dummy",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 4000,
+                "item": {"item_id": 4392, "name": "Advanced Target Dummy"},
+                "reagents": [{"item_id": 4382, "name": "Bronze Framework", "quantity": 1, "unit_price": 1294}],
+            },
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Bronze Framework",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 1294,
+                "item": {"item_id": 4382, "name": "Bronze Framework"},
+                "reagents": [
+                    {"item_id": 2841, "name": "Bronze Bar", "quantity": 2, "unit_price": 253},
+                    {"item_id": 2592, "name": "Wool Cloth", "quantity": 1, "unit_price": 208},
+                ],
+            },
+            {
+                "complete": True,
+                "profession": "Engineering",
+                "recipe_name": "Bronze Tube",
+                "sold_per_day": 500,
+                "crafted_quantity": 1,
+                "unit_value": 1500,
+                "item": {"item_id": 4371, "name": "Bronze Tube"},
+                "reagents": [{"item_id": 2841, "name": "Bronze Bar", "quantity": 2, "unit_price": 253}],
+            },
+            {
+                "complete": True,
+                "profession": "Mining",
+                "recipe_name": "Smelt Bronze",
+                "sold_per_day": 1000,
+                "crafted_quantity": 2,
+                "unit_value": 253,
+                "item": {"item_id": 2841, "name": "Bronze Bar"},
+                "reagents": [
+                    {"item_id": 3576, "name": "Tin Bar", "quantity": 1, "unit_price": 226},
+                    {"item_id": 2840, "name": "Copper Bar", "quantity": 1, "unit_price": 218},
+                ],
+            },
+            {
+                "complete": True,
+                "profession": "Mining",
+                "recipe_name": "Smelt Tin",
+                "sold_per_day": 1000,
+                "crafted_quantity": 1,
+                "unit_value": 226,
+                "item": {"item_id": 3576, "name": "Tin Bar"},
+                "reagents": [{"item_id": 2771, "name": "Tin Ore", "quantity": 1, "unit_price": 216}],
+            },
+            {
+                "complete": True,
+                "profession": "Mining",
+                "recipe_name": "Smelt Copper",
+                "sold_per_day": 1000,
+                "crafted_quantity": 1,
+                "unit_value": 218,
+                "item": {"item_id": 2840, "name": "Copper Bar"},
+                "reagents": [{"item_id": 2770, "name": "Copper Ore", "quantity": 1, "unit_price": 212}],
+            },
+        ]
+        shopping, crafts, _ = planner.build_plan(characters, recipes, budget_cap=500000, min_sold=100, max_crafts=6)
+        shop_names = {s["name"] for s in shopping}
+        self.assertIn("Tin Ore", shop_names)
+        self.assertIn("Copper Ore", shop_names)
+        self.assertNotIn("Tin Bar", shop_names)
+        self.assertNotIn("Copper Bar", shop_names)
+        self.assertNotIn("Bronze Bar", shop_names)
+
+        dummy = next(c for c in crafts if c["item_id"] == 4392)
+        # Buying Bronze Framework on AH = 1294; crafting via Tin Ore (216) + Copper Ore (212) + Wool Cloth (208) = 636 -> saves 658/craft
+        self.assertEqual(sum(sc["savings"] for sc in dummy["subcrafts"]), 658 * dummy["make_units"])
 
 
 if __name__ == "__main__":

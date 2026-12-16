@@ -9,6 +9,7 @@ from pathlib import Path
 from ah_scanner.config import atomic_write_text
 
 AH_CUT = 0.05
+MAX_SUBCRAFT_DEPTH = 5
 
 VENDOR_PRICES = {
     "Empty Vial": 4,
@@ -192,7 +193,7 @@ def _resolve_reagent(
     best_craft: ReagentResolution | None = None
     best_alt_craft: tuple[float, bool] | None = None
     key = name.lower()
-    if depth < 2 and key in craftable_by_item and key not in visited:
+    if depth < MAX_SUBCRAFT_DEPTH and key in craftable_by_item and key not in visited:
         next_visited = visited | {key}
         for sub_recipe, sub_owner in craftable_by_item[key]:
             outcome = _evaluate_subcraft(

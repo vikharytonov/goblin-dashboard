@@ -475,6 +475,26 @@ document.addEventListener('change', (e) => {
 
 document.getElementById('source-filter').addEventListener('change', renderShopping);
 
+function buildAuctionatorExport(items, farmedMap = {}, listName = 'Goblin Shopping') {
+  const clean = (val) => String(val ?? '').replace(/[\^";\r\n]/g, '').trim();
+  const byName = new Map();
+  for (const item of items || []) {
+    if (!item || item.source === 'Vendor' || farmedMap?.[item.name]) continue;
+    const name = clean(item.name);
+    if (!name) continue;
+    const rawQty = Number(item.qty);
+    const qty = Number.isFinite(rawQty) ? Math.max(0, Math.round(rawQty)) : 0;
+    byName.set(name, (byName.get(name) || 0) + qty);
+  }
+  if (!byName.size) return '';
+  const terms = [];
+  for (const [name, qty] of byName.entries()) {
+    terms.push(qty > 0 ? `"${name}";;0;0;0;0;0;0;0;0;;#;;${qty}` : `"${name}"`);
+  }
+  const header = clean(listName) || 'Goblin Shopping';
+  return `${header}^${terms.join('^')}`;
+}
+
 document.getElementById('copy-list-btn').addEventListener('click', async () => {
   const lines = DATA.shopping
     .filter((i) => i.source !== 'Vendor' && !farmed[i.name])
@@ -486,6 +506,27 @@ document.getElementById('copy-list-btn').addEventListener('click', async () => {
     setTimeout(() => (lbl.textContent = 'Copy List'), 1800);
   } catch {
     alert(lines.join('\n'));
+  }
+});
+
+let exportAuctionatorResetTimer = null;
+document.getElementById('export-auctionator-btn').addEventListener('click', async () => {
+  const payload = buildAuctionatorExport(DATA.shopping, farmed);
+  if (!payload) {
+    showBanner('No AH items to export — all shopping items are Vendor or marked Farmed.', 'info');
+    return;
+  }
+  try {
+    await navigator.clipboard.writeText(payload);
+    const lbl = document.getElementById('export-auctionator-label');
+    lbl.textContent = 'Copied!';
+    clearTimeout(exportAuctionatorResetTimer);
+    exportAuctionatorResetTimer = setTimeout(() => {
+      lbl.textContent = 'Export Auctionator';
+    }, 1800);
+    showBanner('Auctionator import string copied! In WoW: Auction House → Shopping → Import → Paste.', 'success');
+  } catch {
+    window.prompt('Copy Auctionator import string:', payload);
   }
 });
 
